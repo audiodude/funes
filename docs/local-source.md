@@ -1053,3 +1053,36 @@ outcomes apart from live transcripts: 1,146–1,148 complete, 88
 passes. `HF_FUNES_TEST_TOKEN` stays empty. No `funes update`, `funes push`,
 release artifact, Hugging Face upload, or memory publication is part of this
 refresh. AI-assisted by Claude.
+
+### November 30, 2026 OMP 19.4.0 stable consumer refresh
+
+Merges 15 upstream `huggingface/funes` commits through `851fa8d`, including
+the native Windows port, MCP model release after 15 idle minutes, the shared
+model cache move, registry refresh fixes, and the `add.md`/`automation.md`
+docs fold. Conflict resolutions keep this fork's choices: GitHub Releases stay
+the only software distribution target (the upstream Hugging Face bucket
+publish step and bucket imports are not adopted), the OMP index error path and
+local-source dispatch in `main` are unchanged (upstream's `configure_hf_home`
+call, a no-op off Windows, runs after the source early return), and the
+index-time scanner batching test keeps its assertions with upstream's
+cross-platform scanner stub. Upstream's deletion of `docs/automation.md` is
+accepted; `docs/push.md` already states the index-time redaction. `cargo
+update` refreshes 44 lock entries within semver (rmcp 3.12, hyper 1.13,
+zstd-sys 2.2/zstd 1.6, clap, jiff and others).
+
+OMP 19.1.0–19.4.0 add optional session-header fields (`origin`,
+`inheritedThroughEntryId`, `forkBaseline`), AI-credit counters on
+`session_init`, and tool-approval records as `custom` entries
+(`tool_approval_requested`/`tool_approval_resolved`); no `message` fields the
+reader indexes changed. On one copied inventory snapshot of 1,290 OMP sources
+the previous build (`fc3aac56`) and this build report the same outcomes apart
+from live transcripts: 1,150 complete, 88 `incomplete_turn`, 31
+`unknown_content_schema`, 13–14 `missing_session_header`, 6
+`incomplete_write`, and 1–2 `source_changed`.
+
+`cargo fmt --check` and both clippy configurations pass, and `cargo test
+--profile ci --no-fail-fast` passes all 446 tests across 46 suites, with the
+`/tmp`-extracted, signature-checked Arch Expect 5.45.4. `scripts/test-install.sh`
+passes. `HF_FUNES_TEST_TOKEN` stays empty. No `funes update`, `funes
+push`, release artifact, Hugging Face upload, or memory publication is part of
+this refresh. AI-assisted by Claude.
