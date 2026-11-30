@@ -38,13 +38,16 @@ You need:
   ```bash
   sudo apt-get install -y protobuf-compiler   # Debian/Ubuntu
   brew install protobuf                        # macOS
+  winget install Google.Protobuf               # Windows
   ```
 
 - **[trufflehog](https://github.com/trufflesecurity/trufflehog)** — the pre-publish secret
   gate shells out to it (CI pins v3.95.5). Needed on `PATH` (or via `FUNES_TRUFFLEHOG`) to run
   the secret-scan tests and `funes push`.
 - **`expect`** — the `funes add` tests run the binary at a pty to answer the prompts it only asks
-  at a terminal. macOS ships it; `sudo apt-get install -y expect` elsewhere.
+  at a terminal. macOS ships it; `sudo apt-get install -y expect` elsewhere. Windows has neither,
+  and those tests are compiled out there: [docs/windows.md](docs/windows.md#building-from-source)
+  has what a Windows build needs instead.
 
 ## Building and testing
 
@@ -145,7 +148,8 @@ funes asks for confirmation before running your bundle's setup.
 | File | Role |
 | --- | --- |
 | `manifest.json` | What the integration declares — the fields below. |
-| `setup` | An executable. `setup add [MEMORY]` wires funes into the agent, bound to `MEMORY` when given (an `<org>/<repo>` shorthand or an `hf://…` URI; absent is the local memory); `setup remove` undoes it. A non-zero exit fails the command. |
+| `setup` | An executable, which funes runs on Linux and macOS. `setup add [MEMORY]` wires funes into the agent, bound to `MEMORY` when given (an `<org>/<repo>` shorthand or an `hf://…` URI; absent is the local memory); `setup remove` undoes it. A non-zero exit fails the command. |
+| `setup.ps1` | The same for Windows: funes runs it with Windows PowerShell 5.1, and hands it its paths spelled with `/`. An integration without one does not install on Windows. |
 
 | Field | |
 | --- | --- |
@@ -159,7 +163,8 @@ funes asks for confirmation before running your bundle's setup.
 pin, else `funes`); `FUNES_HOME`, the home whose memory and spool this install serves; and
 `FUNES_AGENT_ID`, its own id, which names its spool. Everything else the bundle needs — converter,
 hook scripts, plugin files — sits beside `setup`, and so does any state it keeps: a refresh rewrites
-only the files that changed and prunes nothing, while `funes remove` deletes the directory whole.
+the files that changed and removes those the new release dropped, while `funes remove` deletes the
+directory whole.
 
 Each integration converts a session into `~/.funes/spool/<id>/<session id>.funes.jsonl` — at
 install for the history, then on every turn for the session in progress and any other changed since

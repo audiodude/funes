@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/img/logo.png" alt="funes elephant mascot" width="180">
+</p>
+
 # funes
 
 **Durable memory for your AI coding agents.** `funes` indexes your past sessions across Claude
@@ -26,6 +30,12 @@ The upstream installer and `funes update` instructions below do not install that
 
 *And it happens on its own: with funes added, your agent reaches for `recall` mid-conversation — no command to run. Here it recalls to answer a question about funes's own design, grounded, naming the session it drew from.*
 
+![Choosing an embedding model in Claude Code, then Codex recalling that decision in a separate session](docs/img/cross-agents.gif)
+
+*Different agents, one memory: Claude picks an embedding model; a session-end hook indexes it on its own; Codex — a separate agent — uses funes to recall the decision. No `funes` command in sight — the hooks do the capturing.*
+
+*Look closely at Codex's hits: some timestamps predate this recording. Those are earlier takes of this very demo — funes had already memorized the rehearsals. An append-only memory has no clean take, so we kept the Droste effect rather than pretend otherwise.*
+
 ## Get funes
 
 The [installer](scripts/install.sh) detects your platform, downloads the matching prebuilt binary,
@@ -34,6 +44,12 @@ default):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/audiodude/funes/main/scripts/install.sh | sh
+```
+
+On Windows, from PowerShell — [docs/windows.md](docs/windows.md) has what differs there:
+
+```powershell
+irm "https://huggingface.co/buckets/huggingface/funes/resolve/install.ps1?src=readme" | iex
 ```
 
 Then add it to your agent:
@@ -61,6 +77,7 @@ Tagged binaries and their `SHA256SUMS` manifest are available from
 | Linux x86_64 | `funes-x86_64-linux` |
 | Linux aarch64 | `funes-aarch64-linux` |
 | macOS Apple Silicon | `funes-arm64-apple-darwin` |
+| Windows x86_64 | `funes-x86_64-windows.exe` |
 
 The checksum detects corrupt, truncated, or mismatched release downloads. Because the binary and
 checksum share the same bucket, it does not authenticate the bucket itself.
@@ -146,9 +163,6 @@ workflow-oriented [documentation index](docs/README.md) for the complete guides.
 | `funes push <memory>` (+ `scrub`, `status`) | [docs/push.md](docs/push.md) — publish and share a memory |
 | `funes update` | [installation and updating](#get-funes) — replace the installed binary with a verified release, and update the agent integrations |
 
-The per-turn indexing and session-boundary publishing the hooks run are detailed in
-[docs/automation.md](docs/automation.md).
-
 ## How it works
 
 `funes add` runs one loop: **index** what you've done, **recall** it when it matters — and index what
@@ -168,7 +182,6 @@ any cited turn in full.
 - [docs/recall.md](docs/recall.md) — retrieval, drill-down with `get`, and reading a shared memory.
 - [docs/sessions.md](docs/sessions.md) — browsing a memory by session: `sessions`, `sketch`, `scan`.
 - [docs/ask.md](docs/ask.md) — borrow an agent for a grounded answer, nothing installed.
-- [docs/automation.md](docs/automation.md) — the per-turn hooks that keep it all fresh.
 
 ## Building from source
 
@@ -179,15 +192,17 @@ Needs a Rust toolchain and **`protoc`** — `lance`'s build scripts compile prot
 # System-wide:
 sudo apt-get install -y protobuf-compiler   # Debian/Ubuntu
 brew install protobuf                        # macOS
+winget install Google.Protobuf               # Windows
 ```
 
 Then `cargo build --release` (binary at `target/release/funes`); `cargo test` runs the suite. The
 integration test downloads the embedder/reranker weights on first run.
 
 Inference (embedding + reranking) runs on a built-in backend — Accelerate on macOS, pure Rust on
-Linux — so the default build has no ML runtime dependency and runs on any glibc ≥ 2.35 (Ubuntu
-22.04). On macOS 15 or later, indexing embeds and recall reranks on the GPU through Metal, falling
-back to the CPU where no GPU starts. An ONNX Runtime backend is available as an opt-in variant:
+Linux and Windows — so the default build has no ML runtime dependency and runs on any glibc ≥ 2.35
+(Ubuntu 22.04). On macOS 15 or later, indexing embeds and recall reranks on the GPU through Metal,
+falling back to the CPU where no GPU starts. An ONNX Runtime backend is available as an opt-in
+variant:
 
 ```bash
 cargo build --release --no-default-features --features onnx   # ONNX backend instead

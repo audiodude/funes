@@ -1,7 +1,7 @@
 //! The registry of agent integrations: where one lives, what it declares, and how funes runs it.
 //!
-//! An integration is a directory `<root>/<id>/` holding a `manifest.json` and an executable
-//! `setup`, run as `setup add [MEMORY]` or `setup remove` with `$FUNES_BIN`, `$FUNES_HOME` and
+//! An integration is a directory `<root>/<id>/` holding a `manifest.json` and a setup, the file
+//! [`SETUP`] names, run with `add [MEMORY]` or `remove` and with `$FUNES_BIN`, `$FUNES_HOME` and
 //! `$FUNES_AGENT_ID` in its environment.
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -10,7 +10,6 @@ use hf_hub::buckets::{BucketDownload, BucketTreeEntry};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
@@ -21,8 +20,127 @@ use crate::traces::spool;
 /// The integration contract this funes speaks.
 pub const CONTRACT_VERSION: u32 = 1;
 
-/// The executable every integration provides: `setup add [MEMORY]`, `setup remove`.
-const SETUP: &str = "setup";
+/// The setup every integration provides, run with `add [MEMORY]` or `remove`.
+pub use os::SETUP;
+
+/// What the registry asks of the platform, on Unix: a file's permission bits say who may write it
+/// and whether it runs, and the kernel runs a script by its first line.
+#[cfg(unix)]
+mod os {
+    use anyhow::{bail, Result};
+    use std::ffi::OsString;
+    use std::fs::Metadata;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    use std::path::Path;
+    use std::process::Command;
+
+    pub(super) fn mode(meta: &Metadata) -> u32 {
+        meta.permissions().mode() & 0o777
+    }
+
+    pub(super) fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+    }
+
+    pub(super) fn create_dir_all(dir: &Path, mode: u32) -> std::io::Result<()> {
+        std::fs::DirBuilder::new().recursive(true).mode(mode).create(dir)
+    }
+
+    /// Refuse a `path` someone other than the user running funes could have written: group or
+    /// world write gives it away, and so does another owner.
+    pub(super) fn refuse_other_writers(path: &Path, meta: &Metadata) -> Result<()> {
+        // SAFETY: `geteuid` reads a process attribute and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        if meta.permissions().mode() & 0o022 != 0 {
+            bail!(
+                "{} is writable by other users — funes will not run it; `chmod go-w` it or reinstall",
+                path.display()
+            );
+        }
+        if meta.uid() != me {
+            bail!(
+                "{} is owned by uid {} rather than you — funes will not run it",
+                path.display(),
+                meta.uid()
+            );
+        }
+        Ok(())
+    }
+
+    /// An executable.
+    pub const SETUP: &str = "setup";
+
+    /// The command that runs `setup` with `args`: the file itself.
+    pub(super) fn setup_command(setup: &Path, args: &[&str]) -> Result<Command> {
+        let mut command = Command::new(setup);
+        command.args(args);
+        Ok(command)
+    }
+
+    /// A path as `setup` is handed it.
+    pub(super) fn for_setup(path: &Path) -> OsString {
+        path.as_os_str().to_owned()
+    }
+}
+
+/// What the registry asks of the platform, on Windows: a file has no permission bits, and none
+/// runs by its first line.
+#[cfg(windows)]
+mod os {
+    use anyhow::{anyhow, Result};
+    use std::ffi::OsString;
+    use std::fs::Metadata;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    /// A file has no permission bits to read: every one counts as the user's own, and runnable.
+    pub(super) fn mode(_: &Metadata) -> u32 {
+        0o755
+    }
+
+    pub(super) fn set_mode(_: &Path, _: u32) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    pub(super) fn create_dir_all(dir: &Path, _: u32) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)
+    }
+
+    /// Who may write a file is its ACL's to say, and funes does not read ACLs: the registry is
+    /// closed to other users by living under the user's profile, whose ACL every file created
+    /// there inherits. A link is still refused, by the caller.
+    pub(super) fn refuse_other_writers(_: &Path, _: &Metadata) -> Result<()> {
+        Ok(())
+    }
+
+    /// A Windows PowerShell script.
+    pub const SETUP: &str = "setup.ps1";
+
+    /// The command that runs `setup` with `args`: Windows PowerShell, which every Windows has.
+    pub(super) fn setup_command(setup: &Path, args: &[&str]) -> Result<Command> {
+        let powershell = std::env::var_os("SystemRoot")
+            .map(|root| PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+            .filter(|exe| exe.is_file())
+            .ok_or_else(|| {
+                anyhow!(
+                    "an integration's setup is run by Windows PowerShell, and funes found no \
+                     powershell.exe under %SystemRoot%"
+                )
+            })?;
+        let mut command = Command::new(powershell);
+        command
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(for_setup(setup))
+            .args(args);
+        Ok(command)
+    }
+
+    /// A path as `setup` is handed it: spelled with `/`, which Windows takes as well as `\` and
+    /// a shell script does not take for an escape.
+    pub(super) fn for_setup(path: &Path) -> OsString {
+        path.to_string_lossy().replace('\\', "/").into()
+    }
+}
 
 /// The most an integration's archive may weigh: the four maintained ones are a few hundred
 /// kilobytes, and an archive is unpacked before anything about it is checked but its listing.
@@ -267,10 +385,7 @@ fn write_owned(root: &Path, path: &Path, text: String) -> Result<()> {
     let tmp = root.join(format!(".{name}.funes-tmp{}", std::process::id()));
     let written = std::fs::write(&tmp, text)
         .with_context(|| format!("writing {}", tmp.display()))
-        .and_then(|()| {
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644))
-                .with_context(|| format!("setting the mode of {}", tmp.display()))
-        })
+        .and_then(|()| os::set_mode(&tmp, 0o644).with_context(|| format!("setting the mode of {}", tmp.display())))
         .and_then(|()| std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display())));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -327,8 +442,8 @@ pub fn bindings(root: &Path) -> Result<Bound> {
 /// The registry root, `~/.funes/agents` — fixed, not under `$FUNES_HOME`: an agent records the
 /// install path it is handed, so these files must outlive any one home.
 pub fn default_root() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME").context("resolving $HOME for the agent registry")?;
-    Ok(PathBuf::from(home).join(".funes/agents"))
+    let home = home::user().context("resolving your home directory for the agent registry")?;
+    Ok(home.join(".funes").join("agents"))
 }
 
 /// The ids in `root`: every directory holding a `manifest.json`, sorted. Unvalidated.
@@ -387,10 +502,11 @@ pub fn open(root: &Path, id: &str) -> Result<Integration> {
 /// Refuse a `setup` that is not there to run, or could not.
 fn require_executable(setup: &Path) -> Result<()> {
     let meta = std::fs::metadata(setup).with_context(|| format!("no {SETUP} at {}", setup.display()))?;
-    if meta.permissions().mode() & 0o111 == 0 {
+    if os::mode(&meta) & 0o111 == 0 {
         bail!("{} is not executable", setup.display());
     }
-    Ok(())
+    // Nor one with nothing to run it.
+    os::setup_command(setup, &[]).map(|_| ())
 }
 
 /// Read what the manifest at `path` declares for the integration `id`, and check it. Every
@@ -438,11 +554,10 @@ fn read_manifest(path: &Path, id: &str) -> Result<Manifest> {
 
 /// Refuse a `path` that someone other than the user running funes could have written, checking
 /// every directory from `top` down as well as the file itself: funes is about to execute what it
-/// finds there. Group or world write gives it away. Below `top`, a link is refused rather than
-/// followed: what it points at has parents of its own that this walk would never see.
+/// finds there. Group or world write gives it away, where the platform has such bits. Below `top`,
+/// a link is refused rather than followed: what it points at has parents of its own that this walk
+/// would never see.
 fn owned_by_me(top: &Path, path: &Path) -> Result<()> {
-    // SAFETY: `geteuid` reads a process attribute and cannot fail.
-    let me = unsafe { libc::geteuid() };
     let mut path = path.to_path_buf();
     loop {
         let meta = if path == top {
@@ -457,19 +572,7 @@ fn owned_by_me(top: &Path, path: &Path) -> Result<()> {
                 path.display()
             );
         }
-        if meta.permissions().mode() & 0o022 != 0 {
-            bail!(
-                "{} is writable by other users — funes will not run it; `chmod go-w` it or reinstall",
-                path.display()
-            );
-        }
-        if meta.uid() != me {
-            bail!(
-                "{} is owned by uid {} rather than you — funes will not run it",
-                path.display(),
-                meta.uid()
-            );
-        }
+        os::refuse_other_writers(&path, &meta)?;
         if path == top {
             return Ok(());
         }
@@ -513,10 +616,9 @@ impl Integration {
         let command = super::shell_command(&setup.to_string_lossy(), args);
         // What the integration records or invokes: the user's pin, else `funes` from PATH.
         let funes = std::env::var("FUNES_BIN").unwrap_or_else(|_| "funes".to_string());
-        let status = Command::new(&setup)
-            .args(args)
-            .env("FUNES_BIN", &funes)
-            .env("FUNES_HOME", home::dir())
+        let status = os::setup_command(&setup, args)?
+            .env("FUNES_BIN", os::for_setup(Path::new(&funes)))
+            .env("FUNES_HOME", os::for_setup(&home::dir()))
             .env("FUNES_AGENT_ID", &self.manifest.id)
             .status()
             .with_context(|| format!("running `{command}`"))?;
@@ -586,15 +688,55 @@ pub struct Provisioned {
 }
 
 impl Provisioned {
-    /// Copy the staged files over `root/<id>`, resolve the integration there, and record it as
-    /// installed. Only a file that differs is rewritten, and nothing is pruned — an integration's
-    /// `setup` keeps its own state beside them.
+    /// Install the staged files at `root/<id>`, resolve the integration there, and record it as
+    /// installed. Only a file that differs is rewritten.
     pub fn install(self, root: &Path) -> Result<Integration> {
+        // Before the copy: where case is ignored, a file renamed by case alone is the same file.
+        remove_dropped(root, &self.manifest.id, &self.files)?;
         copy_into(self.staged.path(), &root.join(&self.manifest.id))?;
         let integration = open(root, &self.manifest.id)?;
         record(root, &Installed::new(&integration.manifest, self.origin, self.files))?;
         Ok(integration)
     }
+}
+
+/// Remove from `root/<id>` the files its record names and `files` does not.
+fn remove_dropped(root: &Path, id: &str, files: &Files) -> Result<()> {
+    let Some(record) = installed(root, id) else {
+        return Ok(());
+    };
+    let record_path = record_path(root, id);
+    owned_by_me(root, &record_path)?;
+    let dir = root.join(id);
+    for name in record.files.keys().filter(|name| !files.contains_key(*name)) {
+        if !is_below(name) {
+            bail!(
+                "{} names {name:?}, which lies outside the installation",
+                record_path.display()
+            );
+        }
+        let path = dir.join(name);
+        if let Some(link) = link_on_the_way(root, &path) {
+            bail!("{} is a link, and funes removes nothing through one", link.display());
+        }
+        super::remove_tree(&path)?;
+    }
+    Ok(())
+}
+
+/// Whether `name` is a path strictly below the directory it is relative to.
+fn is_below(name: &str) -> bool {
+    let mut components = Path::new(name).components().peekable();
+    components.peek().is_some() && components.all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// The first directory strictly between `root` and `path` that is a link.
+fn link_on_the_way(root: &Path, path: &Path) -> Option<PathBuf> {
+    path.parent()?
+        .ancestors()
+        .take_while(|dir| *dir != root)
+        .find(|dir| dir.symlink_metadata().is_ok_and(|meta| meta.file_type().is_symlink()))
+        .map(Path::to_path_buf)
 }
 
 /// Resolve `id`'s files: what `from` names, else `$FUNES_INTEGRATIONS` if set — authoritative, so
@@ -732,9 +874,8 @@ fn is_installed_release(root: &Path, id: &str, release: &Release) -> bool {
 
 /// Copy `src` into a staging directory once what it declares checks out: a manifest that would be
 /// refused installed is refused here, before a byte moves, and so is another publisher's than
-/// `root/<id>`'s, and so is a package without its `setup` — the install prunes nothing, so the
-/// installed one would run outside the record. What it declares, the files copied with their
-/// digests, and where.
+/// `root/<id>`'s, and so is a package without its `setup`, which would install with nothing to
+/// run. What it declares, the files copied with their digests, and where.
 fn stage(root: &Path, id: &str, src: &Path) -> Result<(Manifest, Files, tempfile::TempDir)> {
     let incoming = read_manifest(&src.join("manifest.json"), id)?;
     require_executable(&src.join(SETUP))?;
@@ -840,8 +981,13 @@ fn validate_archive(archive: &Path) -> Result<()> {
 /// One archive entry: its `name` as `tar -t` lists it, and its `-tv` line, whose first character
 /// is its type.
 fn archive_entry_allowed(name: &str, entry: &str) -> Result<()> {
-    let path = Path::new(name);
-    if path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+    // Nothing but names below the root: no `..`, and no root or drive to start over from. A name
+    // rooted at `/` is not absolute to Windows, which wants a drive as well, so the components
+    // are judged rather than the path.
+    let below_root = Path::new(name)
+        .components()
+        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    if !below_root {
         bail!("{name} lies outside the archive's root");
     }
     if matches!(entry.chars().next(), Some('l') | Some('h')) {
@@ -899,11 +1045,7 @@ pub fn discard(root: &Path, id: &str) -> Result<()> {
 /// refuses a registry anyone else could write to and a umask of 002 would make one. A directory
 /// that already exists is left as it is, to be judged then.
 fn create_owned(dir: &Path) -> Result<()> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o755)
-        .create(dir)
-        .with_context(|| format!("creating {}", dir.display()))
+    os::create_dir_all(dir, 0o755).with_context(|| format!("creating {}", dir.display()))
 }
 
 /// Refuse a source tree an integration may not carry before any of it is copied: a link to a
@@ -956,7 +1098,7 @@ fn copy_tree(src: &Path, dst: &Path, under: &str, files: &mut Files) -> Result<(
         files.insert(path, hex::encode(Sha256::digest(&bytes)));
         // The source's mode, closed to others: `open` refuses a file others could write, and a
         // private group's umask leaves a source directory's files group-writable.
-        let mode = std::fs::Permissions::from_mode(meta.permissions().mode() & 0o777 & !0o022);
+        let mode = os::mode(&meta) & !0o022;
         // Written beside and renamed over: a link left at the destination is replaced, never
         // followed to wherever it points, and a reader never sees a half-written file.
         let stale_link = to.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
@@ -965,8 +1107,7 @@ fn copy_tree(src: &Path, dst: &Path, under: &str, files: &mut Files) -> Result<(
             let written = std::fs::write(&tmp, &bytes)
                 .with_context(|| format!("writing {}", tmp.display()))
                 .and_then(|()| {
-                    std::fs::set_permissions(&tmp, mode)
-                        .with_context(|| format!("setting the mode of {}", tmp.display()))
+                    os::set_mode(&tmp, mode).with_context(|| format!("setting the mode of {}", tmp.display()))
                 })
                 .and_then(|()| std::fs::rename(&tmp, &to).with_context(|| format!("replacing {}", to.display())));
             if written.is_err() {
@@ -974,7 +1115,7 @@ fn copy_tree(src: &Path, dst: &Path, under: &str, files: &mut Files) -> Result<(
             }
             written?;
         } else {
-            std::fs::set_permissions(&to, mode).with_context(|| format!("setting the mode of {}", to.display()))?;
+            os::set_mode(&to, mode).with_context(|| format!("setting the mode of {}", to.display()))?;
         }
     }
     Ok(())
@@ -990,10 +1131,9 @@ mod tests {
 
     /// A registry root closed to other writers, as funes makes its own.
     fn registry_root() -> tempfile::TempDir {
-        tempfile::Builder::new()
-            .permissions(std::fs::Permissions::from_mode(0o755))
-            .tempdir()
-            .unwrap()
+        let root = tempfile::tempdir().unwrap();
+        os::set_mode(root.path(), 0o755).unwrap();
+        root
     }
 
     /// Write an integration at `root/<dir_name>` declaring `manifest`, whose `setup` runs `body`.
@@ -1002,11 +1142,82 @@ mod tests {
         create_owned(&dir).unwrap();
         std::fs::write(dir.join("manifest.json"), manifest).unwrap();
         let setup = dir.join(SETUP);
+        // Windows PowerShell reads the `#!` line as a comment.
         std::fs::write(&setup, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o755)).unwrap();
+        os::set_mode(&setup, 0o755).unwrap();
         dir
     }
 
+    /// Link `link` to the directory `target`, as a user without privileges can on each platform: a
+    /// symlink on Unix, a junction on Windows, where a symlink takes a privilege.
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let made = Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        }
+    }
+
+    /// Remove a link [`link_dir`] made, and not what it points at.
+    fn unlink_dir(link: &Path) {
+        #[cfg(unix)]
+        std::fs::remove_file(link).unwrap();
+        #[cfg(windows)]
+        std::fs::remove_dir(link).unwrap();
+    }
+
+    /// A link to a directory, which takes no privilege on any platform, is refused in the source
+    /// and where the copy goes. What `setup` wrote beside the files survives a refresh.
+    #[test]
+    fn copying_refuses_directory_links_and_keeps_local_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(src.join("scripts")).unwrap();
+        std::fs::write(src.join("manifest.json"), "{}").unwrap();
+        std::fs::write(src.join("scripts/hook.sh"), "v1").unwrap();
+        let dst = tmp.path().join("dst");
+        copy_into(&src, &dst).unwrap();
+
+        // The integration's own state, and a second run that must not disturb it.
+        std::fs::write(dst.join("memory"), "acme/kb\n").unwrap();
+        std::fs::write(src.join("scripts/hook.sh"), "v2").unwrap();
+        copy_into(&src, &dst).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dst.join("scripts/hook.sh")).unwrap(),
+            "v2",
+            "drift is refreshed"
+        );
+        assert_eq!(std::fs::read_to_string(dst.join("memory")).unwrap(), "acme/kb\n");
+
+        // A link where a directory goes is refused, and nothing is written where it points.
+        std::fs::remove_dir_all(dst.join("scripts")).unwrap();
+        let elsewhere = tmp.path().join("elsewhere-dir");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        link_dir(&elsewhere, &dst.join("scripts"));
+        let err = copy_into(&src, &dst).unwrap_err().to_string();
+        assert!(err.contains("is a symlink"), "{err}");
+        assert!(
+            std::fs::read_dir(&elsewhere).unwrap().next().is_none(),
+            "nothing written through"
+        );
+        unlink_dir(&dst.join("scripts"));
+
+        // A link to a directory in the source is refused before anything is copied.
+        link_dir(tmp.path(), &src.join("everything"));
+        let err = copy_into(&src, &dst).unwrap_err().to_string();
+        assert!(err.contains("symlink to a directory"), "{err}");
+        assert!(!dst.join("scripts").exists(), "refused before a byte moved");
+        unlink_dir(&src.join("everything"));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_setup_others_could_have_written_is_refused() {
         let root = registry_root();
@@ -1014,13 +1225,13 @@ mod tests {
         assert!(open(root.path(), "pi").is_ok());
 
         let setup = dir.join(SETUP);
-        std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o777)).unwrap();
+        os::set_mode(&setup, 0o777).unwrap();
         let err = open(root.path(), "pi").unwrap_err().to_string();
         assert!(err.contains("writable by other users"), "{err}");
 
         // A directory above it counts too: write access there is write access to the file.
-        std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        os::set_mode(&setup, 0o755).unwrap();
+        os::set_mode(&dir, 0o777).unwrap();
         let err = open(root.path(), "pi").unwrap_err().to_string();
         assert!(err.contains("writable by other users"), "{err}");
     }
@@ -1033,7 +1244,7 @@ mod tests {
         std::fs::create_dir_all(src.join("scripts")).unwrap();
         std::fs::write(src.join("manifest.json"), "{}").unwrap();
         std::fs::write(src.join("setup"), "#!/bin/sh\ntrue\n").unwrap();
-        std::fs::set_permissions(src.join("setup"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        os::set_mode(&src.join("setup"), 0o755).unwrap();
         std::fs::write(src.join("scripts/funes-index.sh"), "shared").unwrap();
 
         let archive = tmp.path().join("pi.tar.gz");
@@ -1057,7 +1268,7 @@ mod tests {
             "shared"
         );
         assert!(
-            std::fs::metadata(dst.join("setup")).unwrap().permissions().mode() & 0o111 != 0,
+            os::mode(&std::fs::metadata(dst.join("setup")).unwrap()) & 0o111 != 0,
             "setup arrives executable"
         );
         assert!(
@@ -1066,8 +1277,12 @@ mod tests {
         );
     }
 
+    // A file symlink takes a privilege on Windows, so the file links a copy meets are Unix's to test.
+    #[cfg(unix)]
     #[test]
-    fn copying_a_directory_follows_links_keeps_modes_and_keeps_local_state() {
+    fn copying_follows_file_links_and_keeps_modes() {
+        use std::os::unix::fs::PermissionsExt;
+
         let tmp = tempfile::tempdir().unwrap();
         let shared = tmp.path().join("shared.sh");
         std::fs::write(&shared, "shared v1").unwrap();
@@ -1089,17 +1304,14 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&copied).unwrap(), "shared v1");
         assert!(std::fs::metadata(&copied).unwrap().permissions().mode() & 0o111 != 0);
 
-        // The integration's own state, and a second run that must not disturb it.
-        std::fs::write(dst.join("memory"), "acme/kb\n").unwrap();
+        // What a link points at is copied again when it drifts.
         std::fs::write(&shared, "shared v2").unwrap();
         copy_into(&src, &dst).unwrap();
-
         assert_eq!(
             std::fs::read_to_string(&copied).unwrap(),
             "shared v2",
             "drift is refreshed"
         );
-        assert_eq!(std::fs::read_to_string(dst.join("memory")).unwrap(), "acme/kb\n");
 
         // A link left where a file goes is replaced, not written through: the file it pointed at
         // is untouched, and the bundle's file is a file.
@@ -1112,58 +1324,30 @@ mod tests {
         let manifest = dst.join("manifest.json");
         assert!(!manifest.symlink_metadata().unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_to_string(&manifest).unwrap(), "{}");
-
-        // A link where a directory goes is refused outright, and nothing lands where it points.
-        std::fs::remove_dir_all(dst.join("scripts")).unwrap();
-        let elsewhere_dir = tmp.path().join("elsewhere-dir");
-        std::fs::create_dir_all(&elsewhere_dir).unwrap();
-        std::os::unix::fs::symlink(&elsewhere_dir, dst.join("scripts")).unwrap();
-        let err = copy_into(&src, &dst).unwrap_err().to_string();
-        assert!(err.contains("is a symlink"), "{err}");
-        assert!(
-            std::fs::read_dir(&elsewhere_dir).unwrap().next().is_none(),
-            "nothing written through"
-        );
-        std::fs::remove_file(dst.join("scripts")).unwrap();
-
-        // A link to a directory in the source is refused before anything is copied.
-        std::fs::write(&shared, "shared v3").unwrap();
-        std::os::unix::fs::symlink(tmp.path(), src.join("everything")).unwrap();
-        let err = copy_into(&src, &dst).unwrap_err().to_string();
-        assert!(err.contains("symlink to a directory"), "{err}");
-        assert!(!dst.join("scripts/shared.sh").exists(), "refused before a byte moved");
     }
 
     /// A private group's umask leaves a source directory's files group-writable; the registry's
     /// copy is closed to others, or `open` would refuse what funes itself just wrote.
+    #[cfg(unix)]
     #[test]
     fn a_copied_file_is_closed_to_other_writers() {
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("src");
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("setup"), "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(src.join("setup"), std::fs::Permissions::from_mode(0o775)).unwrap();
+        os::set_mode(&src.join("setup"), 0o775).unwrap();
         std::fs::write(src.join("manifest.json"), "{}").unwrap();
-        std::fs::set_permissions(src.join("manifest.json"), std::fs::Permissions::from_mode(0o666)).unwrap();
+        os::set_mode(&src.join("manifest.json"), 0o666).unwrap();
 
         let dst = tmp.path().join("dst");
         copy_into(&src, &dst).unwrap();
-        assert_eq!(
-            std::fs::metadata(dst.join("setup")).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
-        assert_eq!(
-            std::fs::metadata(dst.join("manifest.json"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o644
-        );
+        assert_eq!(os::mode(&std::fs::metadata(dst.join("setup")).unwrap()), 0o755);
+        assert_eq!(os::mode(&std::fs::metadata(dst.join("manifest.json")).unwrap()), 0o644);
         assert!(owned_by_me(&dst, &dst.join("setup")).is_ok());
     }
 
     /// Ownership is judged against the user running funes, file by file up to the top.
+    #[cfg(unix)]
     #[test]
     fn ownership_is_the_running_users_up_to_the_top() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1171,11 +1355,11 @@ mod tests {
         std::fs::create_dir_all(top.join("a")).unwrap();
         let file = top.join("a/setup");
         std::fs::write(&file, "").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o775)).unwrap();
+        os::set_mode(&file, 0o775).unwrap();
         let err = owned_by_me(&top, &file).unwrap_err().to_string();
         assert!(err.contains("writable by other users"), "{err}");
-        std::fs::set_permissions(top.join("a"), std::fs::Permissions::from_mode(0o777)).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        os::set_mode(&top.join("a"), 0o777).unwrap();
+        os::set_mode(&file, 0o755).unwrap();
         let err = owned_by_me(&top, &file).unwrap_err().to_string();
         assert!(err.contains("a is writable"), "a directory on the way counts: {err}");
     }
@@ -1186,25 +1370,30 @@ mod tests {
     fn a_setup_reached_through_a_link_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("agents");
-        let dir = integration(&root, "pi", &manifest("pi", 1), "true");
-        let elsewhere = tmp.path().join("elsewhere");
-        std::fs::write(&elsewhere, "#!/bin/sh\ntrue\n").unwrap();
-        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::remove_file(dir.join(SETUP)).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, dir.join(SETUP)).unwrap();
-        let err = open(&root, "pi").unwrap_err().to_string();
-        assert!(err.contains("setup is a symlink"), "{err}");
+        integration(&root, "pi", &manifest("pi", 1), "true");
+        // A linked file is Unix's to test: a file symlink takes a privilege on Windows.
+        #[cfg(unix)]
+        {
+            let elsewhere = tmp.path().join("elsewhere");
+            std::fs::write(&elsewhere, "#!/bin/sh\ntrue\n").unwrap();
+            os::set_mode(&elsewhere, 0o755).unwrap();
+            let setup = root.join("pi").join(SETUP);
+            std::fs::remove_file(&setup).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &setup).unwrap();
+            let err = open(&root, "pi").unwrap_err().to_string();
+            assert!(err.contains("setup is a symlink"), "{err}");
+        }
 
         // A linked directory on the way is refused the same.
         let real = tmp.path().join("real-clyde");
         integration(tmp.path(), "real-clyde", &manifest("clyde", 1), "true");
-        std::os::unix::fs::symlink(&real, root.join("clyde")).unwrap();
+        link_dir(&real, &root.join("clyde"));
         let err = open(&root, "clyde").unwrap_err().to_string();
         assert!(err.contains("clyde is a symlink"), "{err}");
 
         // The top itself may be reached through a link: that is the user's own layout.
         let linked_root = tmp.path().join("agents-link");
-        std::os::unix::fs::symlink(&root, &linked_root).unwrap();
+        link_dir(&root, &linked_root);
         integration(&root, "hermes", &manifest("hermes", 1), "true");
         open(&linked_root, "hermes").unwrap();
     }
@@ -1254,7 +1443,7 @@ mod tests {
         let files = copy_into(&src, &root.join("pi")).unwrap();
         assert_eq!(
             files.keys().collect::<Vec<_>>(),
-            vec!["manifest.json", "scripts/hook.sh", "setup"]
+            vec!["manifest.json", "scripts/hook.sh", SETUP]
         );
         assert_eq!(files["scripts/hook.sh"], hex::encode(Sha256::digest(b"hook")));
 
@@ -1273,16 +1462,19 @@ mod tests {
 
         // A changed or missing package file is named.
         std::fs::write(root.join("pi/scripts/hook.sh"), "hooked").unwrap();
-        std::fs::remove_file(root.join("pi/setup")).unwrap();
+        std::fs::remove_file(root.join("pi").join(SETUP)).unwrap();
         assert_eq!(
             verify_installed(&root, "pi").unwrap(),
-            Verification::Changed(vec!["scripts/hook.sh".to_string(), "setup".to_string()])
+            Verification::Changed(vec!["scripts/hook.sh".to_string(), SETUP.to_string()])
         );
 
         // A record others could have written vouches for nothing.
-        std::fs::set_permissions(root.join("pi.json"), std::fs::Permissions::from_mode(0o666)).unwrap();
-        let err = verify_installed(&root, "pi").unwrap_err().to_string();
-        assert!(err.contains("writable by other users"), "{err}");
+        #[cfg(unix)]
+        {
+            os::set_mode(&root.join("pi.json"), 0o666).unwrap();
+            let err = verify_installed(&root, "pi").unwrap_err().to_string();
+            assert!(err.contains("writable by other users"), "{err}");
+        }
     }
 
     /// A note an older funes kept beside an install reads back as its memory, goes when forgotten,
@@ -1303,12 +1495,15 @@ mod tests {
         assert!(!root.join("pi.memory").exists());
 
         bind(&root, "pi", Some("acme/kb")).unwrap();
-        std::fs::set_permissions(root.join("pi.memory"), std::fs::Permissions::from_mode(0o666)).unwrap();
-        let err = binding(&root, "pi").unwrap_err().to_string();
-        assert!(err.contains("writable by other users"), "{err}");
+        #[cfg(unix)]
+        {
+            os::set_mode(&root.join("pi.memory"), 0o666).unwrap();
+            let err = binding(&root, "pi").unwrap_err().to_string();
+            assert!(err.contains("writable by other users"), "{err}");
+            os::set_mode(&root.join("pi.memory"), 0o644).unwrap();
+        }
 
         // Discarded with the install.
-        std::fs::set_permissions(root.join("pi.memory"), std::fs::Permissions::from_mode(0o644)).unwrap();
         discard(&root, "pi").unwrap();
         assert!(!root.join("pi.memory").exists());
     }
@@ -1330,8 +1525,88 @@ mod tests {
         );
     }
 
-    /// A package without its executable would leave the installed one running outside the
-    /// record: refused before the copy, like one whose executable cannot run.
+    /// Stage the package at `src` and install it over `root/pi`, as a refresh does.
+    fn refresh(root: &Path, src: &Path) -> Result<Integration> {
+        let (manifest, files, staged) = stage(root, "pi", src)?;
+        Provisioned {
+            provenance: Provenance::Vouched,
+            origin: Origin::Directory {
+                path: src.to_path_buf(),
+            },
+            files,
+            manifest,
+            staged,
+        }
+        .install(root)
+    }
+
+    /// A refresh removes the files the installed release had and the new one drops, a name
+    /// changed by case alone included, and leaves what `setup` wrote beside them.
+    #[test]
+    fn a_refresh_removes_the_files_the_new_release_drops() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("agents");
+        let release = |name: &str, scripts: &[&str]| {
+            let src = integration(&tmp.path().join(name), "pi", &manifest("pi", CONTRACT_VERSION), "true");
+            std::fs::create_dir_all(src.join("scripts")).unwrap();
+            for script in scripts {
+                std::fs::write(src.join("scripts").join(script), script).unwrap();
+            }
+            src
+        };
+        let scripts = || {
+            let mut names: Vec<String> = std::fs::read_dir(root.join("pi/scripts"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+
+        refresh(&root, &release("v1", &["hook.sh", "old.sh"])).unwrap();
+        std::fs::write(root.join("pi/scripts/pushed"), "state").unwrap();
+
+        refresh(&root, &release("v2", &["hook.sh"])).unwrap();
+        assert_eq!(scripts(), ["hook.sh", "pushed"]);
+
+        refresh(&root, &release("v3", &["Hook.sh"])).unwrap();
+        assert_eq!(scripts(), ["Hook.sh", "pushed"]);
+    }
+
+    /// What a refresh removes stays inside the installation: a record naming a path outside it is
+    /// refused, and so is a dropped file reached through a link.
+    #[test]
+    fn a_refresh_removes_nothing_outside_the_installation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("agents");
+        let src = integration(&tmp.path().join("src"), "pi", &manifest("pi", CONTRACT_VERSION), "true");
+        refresh(&root, &src).unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep"), "keep").unwrap();
+        let record_naming = |name: &str| {
+            let mut rec = installed(&root, "pi").unwrap();
+            rec.files.retain(|path, _| !path.contains("keep"));
+            rec.files.insert(name.to_string(), "00".repeat(32));
+            record(&root, &rec).unwrap();
+        };
+
+        record_naming("../../outside/keep");
+        let err = format!("{:#}", refresh(&root, &src).unwrap_err());
+        assert!(err.contains("outside the installation"), "{err}");
+        assert!(outside.join("keep").exists());
+
+        record_naming("scripts/keep");
+        let scripts = root.join("pi").join("scripts");
+        link_dir(&outside, &scripts);
+        let err = format!("{:#}", refresh(&root, &src).unwrap_err());
+        assert!(err.contains("is a link"), "{err}");
+        assert!(outside.join("keep").exists());
+        unlink_dir(&scripts);
+    }
+
+    /// A package without its executable would install with nothing to run: refused before the
+    /// copy, like one whose executable cannot run.
     #[test]
     fn a_package_without_its_executable_is_refused_before_the_copy() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1350,16 +1625,20 @@ mod tests {
         assert!(err.contains(&format!("no {SETUP} at")), "{err}");
         assert_eq!(installed_setup(), "#!/bin/sh\ntrue\n", "nothing copied");
 
-        let inert = integration(
-            &tmp.path().join("inert"),
-            "pi",
-            &manifest("pi", CONTRACT_VERSION),
-            "echo inert",
-        );
-        std::fs::set_permissions(inert.join(SETUP), std::fs::Permissions::from_mode(0o644)).unwrap();
-        let err = stage(&root, "pi", &inert).unwrap_err().to_string();
-        assert!(err.contains("not executable"), "{err}");
-        assert_eq!(installed_setup(), "#!/bin/sh\ntrue\n", "nothing copied");
+        // One that cannot run is Unix's to tell: Windows has no bit that says so.
+        #[cfg(unix)]
+        {
+            let inert = integration(
+                &tmp.path().join("inert"),
+                "pi",
+                &manifest("pi", CONTRACT_VERSION),
+                "echo inert",
+            );
+            os::set_mode(&inert.join(SETUP), 0o644).unwrap();
+            let err = stage(&root, "pi", &inert).unwrap_err().to_string();
+            assert!(err.contains("not executable"), "{err}");
+            assert_eq!(installed_setup(), "#!/bin/sh\ntrue\n", "nothing copied");
+        }
     }
 
     /// Another publisher's files are refused before a byte moves, whether funes recorded where
@@ -1489,12 +1768,16 @@ mod tests {
         pack(&clean, &[]);
         validate_archive(&clean).unwrap();
 
-        std::os::unix::fs::symlink("/bin/sh", src.join("sh")).unwrap();
-        let linked = tmp.path().join("linked.tar.gz");
-        pack(&linked, &[]);
-        let err = format!("{:#}", validate_archive(&linked).unwrap_err());
-        assert!(err.contains("sh is a link"), "{err}");
-        std::fs::remove_file(src.join("sh")).unwrap();
+        // A file symlink takes a privilege on Windows, where the listing above stands for it.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/bin/sh", src.join("sh")).unwrap();
+            let linked = tmp.path().join("linked.tar.gz");
+            pack(&linked, &[]);
+            let err = format!("{:#}", validate_archive(&linked).unwrap_err());
+            assert!(err.contains("sh is a link"), "{err}");
+            std::fs::remove_file(src.join("sh")).unwrap();
+        }
 
         // Packed with absolute names kept.
         let absolute = tmp.path().join("absolute.tar.gz");
@@ -1691,9 +1974,13 @@ mod tests {
         let dir = integration(root.path(), "pi", &manifest("pi", CONTRACT_VERSION), "true");
 
         let setup = dir.join(SETUP);
-        std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let err = open(root.path(), "pi").unwrap_err().to_string();
-        assert!(err.contains("not executable"), "{err}");
+        // Windows has no bit that says a file cannot run.
+        #[cfg(unix)]
+        {
+            os::set_mode(&setup, 0o644).unwrap();
+            let err = open(root.path(), "pi").unwrap_err().to_string();
+            assert!(err.contains("not executable"), "{err}");
+        }
 
         std::fs::remove_file(&setup).unwrap();
         let err = format!("{:#}", open(root.path(), "pi").unwrap_err());
@@ -1762,5 +2049,62 @@ mod tests {
         assert!(!installed(Origin::Directory {
             path: root.path().join("src"),
         }));
+    }
+
+    /// `setup` runs as the contract says on every platform: with its arguments whole, the
+    /// contract's environment, and a failure that fails the command. The registry sits under a
+    /// name with a space, which a shell would split if funes left it unquoted.
+    #[test]
+    fn setup_runs_with_its_arguments_and_the_contracts_environment() {
+        let body = if cfg!(windows) {
+            r#"[IO.File]::AppendAllText("$PSScriptRoot/ran", "$($args.Count)|$args|$env:FUNES_AGENT_ID`n")
+if (-not ($env:FUNES_HOME -and $env:FUNES_BIN)) { exit 4 }
+if ($args[0] -eq 'remove') { exit 3 }"#
+        } else {
+            r#"here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+printf '%s|%s|%s\n' "$#" "$*" "$FUNES_AGENT_ID" >>"$here/ran"
+[ -n "$FUNES_HOME" ] && [ -n "$FUNES_BIN" ] || exit 4
+[ "$1" != remove ] || exit 3"#
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("the agents");
+        let dir = integration(&root, "pi", &manifest("pi", CONTRACT_VERSION), body);
+        let pi = open(&root, "pi").unwrap();
+
+        pi.add(None).unwrap();
+        pi.add(Some("acme/a memory")).unwrap();
+        let err = pi.remove().unwrap_err().to_string();
+        assert!(err.contains("failed (exit Some(3))"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("ran")).unwrap(),
+            "1|add|pi\n2|add acme/a memory|pi\n1|remove|pi\n"
+        );
+    }
+
+    /// A UNC path and a quote reach `setup` as written, through Windows PowerShell, from a
+    /// directory whose name has a quote too.
+    #[cfg(windows)]
+    #[test]
+    fn setup_gets_its_arguments_whole_through_windows_powershell() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("o'brien");
+        std::fs::create_dir_all(&dir).unwrap();
+        let setup = dir.join(SETUP);
+        std::fs::write(&setup, "$args\n").unwrap();
+        let args = ["add", r"\\nas\Team Share\kb", "it's"];
+        let out = os::setup_command(&setup, &args).unwrap().output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).lines().collect::<Vec<_>>(), args);
+    }
+
+    /// What `setup` is handed is spelled for the shell that runs it.
+    #[cfg(windows)]
+    #[test]
+    fn a_path_is_handed_to_setup_with_forward_slashes() {
+        assert_eq!(
+            os::for_setup(Path::new(r"C:\Users\u\.funes\agents\pi\setup")),
+            "C:/Users/u/.funes/agents/pi/setup"
+        );
+        assert_eq!(os::for_setup(Path::new("funes")), "funes");
     }
 }

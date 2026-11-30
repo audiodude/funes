@@ -329,7 +329,8 @@ fn main() -> std::process::ExitCode {
     if matches!(&cli.cmd, Cmd::Source) {
         return funes::local_source::stdio();
     }
-    // Before the runtime starts its worker threads: this sets a process environment variable.
+    // Before the runtime starts its worker threads: these set process environment variables.
+    hub::configure_hf_home();
     hub::configure_user_agent_origin();
     let omp_index = matches!(&cli.cmd, Cmd::Index { harness: Some(h), .. } if h == "omp");
     let runtime = match tokio::runtime::Runtime::new() {
