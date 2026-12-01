@@ -86,6 +86,31 @@ struct Provenance {
     dependencies: Vec<Dependency>,
     entries: Vec<Entry>,
     coverage: Coverage,
+    /// Other source files carrying this session. OMP copies a subagent's transcript into every
+    /// session that resumes or forks its parent, so one session id can have several sources; the
+    /// graph stays with `source_path` while each copy keeps its own stamp and dependencies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    aliases: Vec<Alias>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Alias {
+    source_path: PathBuf,
+    signature: String,
+    dependencies: Vec<Dependency>,
+}
+
+impl Provenance {
+    /// The stamp and dependencies the sidecar records for `path`, as its owner or as an alias.
+    fn recorded(&self, path: &Path) -> Option<(&str, &[Dependency])> {
+        if self.source_path == path {
+            return Some((&self.signature, &self.dependencies));
+        }
+        self.aliases
+            .iter()
+            .find(|a| a.source_path == path)
+            .map(|a| (a.signature.as_str(), a.dependencies.as_slice()))
+    }
 }
 
 fn valid_id(id: &str) -> bool {
@@ -130,15 +155,29 @@ fn header(path: &Path) -> io::Result<Value> {
     ))
 }
 
+/// Whether the sidecar records `path` (as owner or alias) at its current stamp, with recorded
+/// dependencies that pass `check`.
+fn recorded_unchanged(path: &Path, check: impl FnOnce(&[Dependency]) -> bool) -> bool {
+    let recorded = || {
+        let h = header(path).ok()?;
+        let p = load_provenance(id(h.get("id"))?)?;
+        let (signature, dependencies) = p.recorded(path)?;
+        Some(file_signature(path).ok().as_deref() == Some(signature) && check(dependencies))
+    };
+    recorded().unwrap_or(false)
+}
+
 pub fn dependencies_current(path: &Path) -> bool {
-    let Ok(h) = header(path) else { return false };
-    let Some(sid) = id(h.get("id")) else { return false };
-    let Some(p) = load_provenance(sid) else { return false };
-    p.source_path == path
-        && file_signature(path).ok().as_deref() == Some(p.signature.as_str())
-        && p.dependencies
-            .iter()
+    recorded_unchanged(path, |deps| {
+        deps.iter()
             .all(|d| d.signature.is_some() && d.session_id.is_some() && file_signature(&d.path).ok() == d.signature)
+    })
+}
+
+/// Whether the sidecar still describes `path` exactly as last read, missing dependencies included:
+/// a re-read could publish nothing new until the file or one of its dependencies changes.
+pub fn graph_unchanged(path: &Path) -> bool {
+    recorded_unchanged(path, |deps| deps.iter().all(|d| file_signature(&d.path).ok() == d.signature))
 }
 
 fn dependency(path: PathBuf, relation: &str, coverage: &mut Coverage) -> Dependency {
@@ -271,6 +310,7 @@ fn parse(bytes: &[u8], path: &Path, signature: String, fallback: &str) -> (Vec<T
         dependencies: Vec::new(),
         entries: Vec::new(),
         coverage: coverage.clone(),
+        aliases: Vec::new(),
     };
     if let Some(value) = header.get("previousSessionFiles") {
         match value.as_array() {
@@ -491,9 +531,34 @@ pub fn read(path: &Path, fallback: &str) -> io::Result<(Vec<Turn>, Coverage)> {
     let (turns, coverage, provenance) = read_unpersisted(path, fallback)?;
     if let Some(mut provenance) = provenance {
         provenance.coverage = coverage.clone();
-        persist(&provenance)?;
+        let recorded = load_provenance(&provenance.session_id);
+        persist(&with_recorded_sources(provenance, recorded))?;
     }
     Ok((turns, coverage))
+}
+
+/// Merge a fresh read into the sidecar already recorded for its session. While the recorded owner
+/// is unchanged, it keeps the graph and the fresh source joins as an alias; otherwise the fresh read
+/// takes over and the aliases carry on. Either way, reading one copy never invalidates another.
+fn with_recorded_sources(mut fresh: Provenance, recorded: Option<Provenance>) -> Provenance {
+    let Some(mut recorded) = recorded else {
+        return fresh;
+    };
+    recorded
+        .aliases
+        .retain(|a| a.source_path != fresh.source_path && a.source_path.is_file());
+    if recorded.source_path != fresh.source_path
+        && file_signature(&recorded.source_path).ok().as_deref() == Some(recorded.signature.as_str())
+    {
+        recorded.aliases.push(Alias {
+            source_path: fresh.source_path,
+            signature: fresh.signature,
+            dependencies: fresh.dependencies,
+        });
+        return recorded;
+    }
+    fresh.aliases = recorded.aliases;
+    fresh
 }
 
 /// Rendering uses only Funes-owned metadata, never reopens a transcript to serve a citation.
@@ -534,6 +599,10 @@ pub fn provenance_note(session_id: &str, turn_ids: &[&str]) -> String {
             "Recorded previous source locations: {:?}.\n",
             p.previous_session_files
         ));
+    }
+    if !p.aliases.is_empty() {
+        let copies: Vec<_> = p.aliases.iter().map(|a| a.source_path.display().to_string()).collect();
+        note.push_str(&format!("Other source files carrying this session: {copies:?}.\n"));
     }
     let by_id: HashMap<&str, &Entry> = p.entries.iter().map(|e| (e.id.as_str(), e)).collect();
     for entry in &p.entries {
@@ -636,6 +705,48 @@ mod tests {
         let (turns, c, _) = parse(&bytes, Path::new("/nonexistent/s.jsonl"), "sig".into(), "");
         assert!(turns.is_empty());
         assert!(!c.complete);
+    }
+
+    #[test]
+    fn copied_transcripts_share_one_sidecar_without_invalidating_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = fixture(vec![
+            json!({"type":"session","version":3,"id":"copied","cwd":"/tmp"}),
+            json!({"type":"message","id":"m","parentId":null,"message":{"role":"user","content":"same"}}),
+        ]);
+        let read = |name: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, &bytes).unwrap();
+            let (_, _, p) = parse(&bytes, &path, file_signature(&path).unwrap(), "");
+            (path, p.unwrap())
+        };
+        let (a, first) = read("a.jsonl");
+        let (b, second) = read("b.jsonl");
+        let stamp = |p: &Path| file_signature(p).unwrap();
+        // The unchanged owner keeps the graph; the copy joins as an alias.
+        let merged = with_recorded_sources(second, Some(first));
+        assert_eq!(merged.source_path, a);
+        assert_eq!(merged.recorded(&a).unwrap().0, stamp(&a));
+        assert_eq!(merged.recorded(&b).unwrap().0, stamp(&b));
+        // Re-reading the owner keeps the alias.
+        let (_, owner_again) = read("a.jsonl");
+        let merged = with_recorded_sources(owner_again, Some(merged));
+        assert_eq!(merged.recorded(&a).unwrap().0, stamp(&a));
+        assert_eq!(merged.recorded(&b).unwrap().0, stamp(&b));
+        // A changed owner yields to the next fresh read, which carries the aliases over.
+        fs::write(&a, [bytes.as_slice(), b"\n"].concat()).unwrap();
+        let (_, copy_again) = read("b.jsonl");
+        let merged = with_recorded_sources(copy_again, Some(merged));
+        assert_eq!(merged.source_path, b);
+        assert!(merged.recorded(&a).is_none());
+        // A vanished alias is dropped.
+        let (c, third) = read("c.jsonl");
+        let merged = with_recorded_sources(third, Some(merged));
+        fs::remove_file(&c).unwrap();
+        let (_, copy_again) = read("b.jsonl");
+        let merged = with_recorded_sources(copy_again, Some(merged));
+        assert!(merged.recorded(&c).is_none());
+        assert_eq!(merged.recorded(&b).unwrap().0, stamp(&b));
     }
 
     #[test]

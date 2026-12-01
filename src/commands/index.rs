@@ -425,6 +425,10 @@ struct OmpReceipt {
     indexed_at: String,
     chunks: usize,
     policy: String,
+    /// The funes build that found this incomplete coverage settled (see [`coverage_settled`]), so
+    /// schedulers stop re-reading it until the source or one of its dependencies changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    settled_by: Option<String>,
 }
 
 /// A scanner becoming available does not retroactively scan already-retained rows. Missing
@@ -499,6 +503,37 @@ fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
 
 fn receipt_current(receipt: Option<&OmpReceipt>, signature: &str) -> bool {
     receipt.is_some_and(|r| r.policy == OMP_POLICY && r.coverage.complete && r.coverage.signature == signature)
+}
+
+/// Issues a later run can clear while the source itself stays unchanged: a chunk budget still owed,
+/// or a source or provenance graph that moved while it was read.
+const OMP_RETRYABLE_ISSUES: &[&str] = &[
+    "chunk-budget",
+    "source-changed",
+    "source changed during read",
+    "provenance-changed",
+];
+
+/// Whether incomplete coverage owes nothing another read could deliver: no retryable issue and every
+/// recorded dependency, missing ones included, as it was. A truncated final record, a file without a
+/// session header or a child whose owner is gone stays incomplete until one of those files changes.
+fn coverage_settled(coverage: &omp::Coverage) -> bool {
+    !coverage.complete
+        && !coverage.issues.iter().any(|i| OMP_RETRYABLE_ISSUES.contains(&i.as_str()))
+        && coverage
+            .dependencies
+            .iter()
+            .all(|d| omp::file_signature(Path::new(&d.path)).ok() == d.signature)
+}
+
+/// An incomplete receipt this build settled for exactly this source stamp.
+fn receipt_settled(receipt: Option<&OmpReceipt>, signature: &str) -> bool {
+    receipt.is_some_and(|r| {
+        r.policy == OMP_POLICY
+            && r.settled_by.as_deref() == Some(VERSION)
+            && r.coverage.signature == signature
+            && coverage_settled(&r.coverage)
+    })
 }
 
 fn mark_incomplete(coverage: &mut omp::Coverage, issue: &str) {
@@ -804,14 +839,17 @@ impl Indexer {
     fn current(&self, src_i: usize, unit: &source::Unit) -> bool {
         let src = &self.sources[src_i];
         let Some(sig) = &unit.signature else { return false };
-        if !src.dependencies_current(unit) {
-            return false;
-        }
         if src.is_omp() {
-            receipt_current(self.omp_receipts.units.get(&unit.key), sig)
-        } else {
-            unit_current(self.state.get(&unit.key), sig) || unit_refused(self.state.get(&unit.key), sig)
+            let receipt = self.omp_receipts.units.get(&unit.key);
+            if receipt_current(receipt, sig) {
+                return src.dependencies_current(unit);
+            }
+            // A source without a session identity published no graph that could go stale.
+            return receipt_settled(receipt, sig)
+                && (receipt.is_some_and(|r| r.coverage.session_id.is_empty()) || src.graph_unchanged(unit));
         }
+        src.dependencies_current(unit)
+            && (unit_current(self.state.get(&unit.key), sig) || unit_refused(self.state.get(&unit.key), sig))
     }
 
     /// Units still owing their rows — a pure state + signature check, no session read, so a
@@ -1013,6 +1051,7 @@ impl Indexer {
                     indexed_at: String::new(),
                     chunks: prior_chunks + added as usize,
                     policy: OMP_POLICY.to_string(),
+                    settled_by: None,
                 },
             );
         } else if let Some(sig) = &sig {
@@ -1186,10 +1225,17 @@ impl Indexer {
                     .iter()
                     .find(|(_, u)| &u.key == key)
                     .context("OMP receipt source missing")?;
-                if !self.sources[*src_i].dependencies_current(unit) {
+                let src = &self.sources[*src_i];
+                let graph_current = if receipt.coverage.complete {
+                    src.dependencies_current(unit)
+                } else {
+                    receipt.coverage.session_id.is_empty() || src.graph_unchanged(unit)
+                };
+                if !graph_current {
                     mark_incomplete(&mut receipt.coverage, "provenance-changed");
                 }
                 receipt.indexed_at = chrono::Utc::now().to_rfc3339();
+                receipt.settled_by = None;
                 if receipt.coverage.complete {
                     self.state.insert(
                         key.clone(),
@@ -1197,6 +1243,18 @@ impl Indexer {
                             sig: receipt.coverage.signature.clone(),
                             level: Some(Tier::ToolResult),
                             refused: None,
+                        },
+                    );
+                } else if coverage_settled(&receipt.coverage) {
+                    // Nothing a run could deliver: stop re-reading it, but keep the receipt
+                    // incomplete so coverage is never overstated.
+                    receipt.settled_by = Some(VERSION.to_string());
+                    self.state.insert(
+                        key.clone(),
+                        UnitState {
+                            sig: receipt.coverage.signature.clone(),
+                            level: None,
+                            refused: Some(VERSION.to_string()),
                         },
                     );
                 } else {
@@ -1782,6 +1840,7 @@ mod tests {
             indexed_at: String::new(),
             chunks: 2,
             policy: OMP_POLICY.into(),
+            settled_by: None,
         }
     }
 
@@ -1795,6 +1854,43 @@ mod tests {
         r.coverage.complete = true;
         r.policy = "old-policy".into();
         assert!(!receipt_current(Some(&r), "10:20:30:40"));
+    }
+
+    #[test]
+    fn settled_receipts_wait_for_their_source_or_dependency_to_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = dir.path().join("owner.jsonl");
+        let gone = dir.path().join("gone.jsonl");
+        std::fs::write(&owner, "{}\n").unwrap();
+        let dependency = |path: &Path| omp::CoverageDependency {
+            path: path.to_string_lossy().into_owned(),
+            signature: omp::file_signature(path).ok(),
+        };
+        let mut r = receipt(ScannerState::Scanned);
+        mark_incomplete(&mut r.coverage, "incomplete final JSONL record");
+        // A missing owner counts as unchanged while it stays missing.
+        r.coverage.dependencies = vec![dependency(&owner), dependency(&gone)];
+        // Only the build that settled it trusts the verdict.
+        assert!(!receipt_settled(Some(&r), "10:20:30:40"));
+        r.settled_by = Some(VERSION.into());
+        assert!(receipt_settled(Some(&r), "10:20:30:40"));
+        assert!(!receipt_current(Some(&r), "10:20:30:40"));
+        // The source grew past its truncated record.
+        assert!(!receipt_settled(Some(&r), "11:20:30:40"));
+        let mut other_build = r.clone();
+        other_build.settled_by = Some("0.0.1".into());
+        assert!(!receipt_settled(Some(&other_build), "10:20:30:40"));
+        for retryable in OMP_RETRYABLE_ISSUES {
+            let mut retry = r.clone();
+            mark_incomplete(&mut retry.coverage, retryable);
+            assert!(!receipt_settled(Some(&retry), "10:20:30:40"), "{retryable}");
+        }
+        std::fs::write(&gone, "{}\n").unwrap();
+        assert!(!receipt_settled(Some(&r), "10:20:30:40"));
+        r.coverage.dependencies = vec![dependency(&owner), dependency(&gone)];
+        assert!(receipt_settled(Some(&r), "10:20:30:40"));
+        std::fs::write(&owner, "{}\n{}\n").unwrap();
+        assert!(!receipt_settled(Some(&r), "10:20:30:40"));
     }
 
     #[test]

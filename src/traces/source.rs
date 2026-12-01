@@ -57,6 +57,12 @@ pub trait TraceSource {
         true
     }
 
+    /// Whether the dependency graph recorded for a unit still describes it exactly, unresolved
+    /// dependencies included: re-reading an unchanged unit could publish nothing new.
+    fn graph_unchanged(&self, _unit: &Unit) -> bool {
+        true
+    }
+
     /// Whether a `read` error aborts the whole index. Best-effort sources (a directory, where one
     /// unreadable file shouldn't sink the run) return `false`; a single-artifact source (a file
     /// named on its own) returns `true`, so a corrupt file is a hard failure rather than a silent
@@ -165,6 +171,10 @@ impl TraceSource for OmpTree {
 
     fn dependencies_current(&self, unit: &Unit) -> bool {
         omp::dependencies_current(Path::new(&unit.key))
+    }
+
+    fn graph_unchanged(&self, unit: &Unit) -> bool {
+        omp::graph_unchanged(Path::new(&unit.key))
     }
 
     fn read(&self, unit: &Unit) -> Result<Vec<Turn>> {
