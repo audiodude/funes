@@ -139,6 +139,7 @@ impl Memory {
             match remote_reachability(uri).await {
                 Reachability::Offline => return Ok(MemoryState::Offline),
                 Reachability::Missing => return Ok(MemoryState::Missing),
+                Reachability::Unauthorized => return Ok(MemoryState::Unauthorized),
                 Reachability::Ok => {}
             }
         }
@@ -260,10 +261,12 @@ pub enum Reachability {
     Offline,
     /// The repo does not exist on the Hub. funes never creates it.
     Missing,
+    /// The Hub refused to show the repo (401/403).
+    Unauthorized,
 }
 
-/// Probe the remote dataset repo at `uri`. A 403/auth answer counts as [`Reachability::Ok`] — that's
-/// a real error the open or commit should surface, not an offline or missing signal.
+/// Probe the remote dataset repo at `uri`. Only the repo is asked about: a refusal past it, a gated
+/// file or a commit with a read-only token, is the open's or the commit's to report.
 pub async fn remote_reachability(uri: &str) -> Reachability {
     let Ok((owner, name, _)) = parse_hf(uri) else {
         return Reachability::Ok; // not an hf:// dataset URI — let the open/commit report the real error
@@ -277,6 +280,7 @@ pub async fn remote_reachability(uri: &str) -> Reachability {
         Err(_elapsed) => Reachability::Offline,
         Ok(Ok(_)) => Reachability::Ok,
         Ok(Err(HFError::RepoNotFound { .. })) => Reachability::Missing,
+        Ok(Err(HFError::AuthRequired { .. } | HFError::Forbidden { .. })) => Reachability::Unauthorized,
         Ok(Err(e)) if is_offline_error(&e) => Reachability::Offline,
         Ok(Err(_)) => Reachability::Ok,
     }
@@ -334,6 +338,11 @@ pub fn binding_at(path: &Path) -> Result<Option<String>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(anyhow::Error::new(e).context(format!("reading {}", path.display()))),
     }
+}
+
+/// Whether `spec` names the memory `bound`, in either spelling of a remote.
+pub fn names(spec: &str, bound: &str) -> bool {
+    Memory::parse(spec.trim()).label() == Memory::parse(bound).label()
 }
 
 /// Bind this host to `memory`, as typed; `None` makes it local.

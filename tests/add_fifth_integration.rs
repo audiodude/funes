@@ -13,6 +13,8 @@ mod support;
 use funes::inference::EmbeddingModel;
 use funes::memory::dataset;
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -27,6 +29,20 @@ expect {
     -re {Trust it\? \[y/N\] $} { send "y\r"; exp_continue }
     -re {Proceed\? \[Y/n\] $} { send "y\r"; exp_continue }
     -re {\[E/m\] $} { send "\r"; exp_continue }
+    eof
+}
+lassign [wait] pid spawn_id os_error status
+exit $status
+"#;
+
+/// The same, accepting to keep the memory on the Hub.
+const ANSWER_YES_TO_THE_HUB: &str = r#"
+set timeout 120
+spawn {*}$argv
+expect {
+    -re {Trust it\? \[y/N\] $} { send "y\r"; exp_continue }
+    -re {across machines\? \[Y/n\] $} { send "y\r"; exp_continue }
+    -re {Proceed\? \[Y/n\] $} { send "y\r"; exp_continue }
     eof
 }
 lassign [wait] pid spawn_id os_error status
@@ -469,10 +485,11 @@ fn a_relative_source_is_recorded_absolute() {
     assert_eq!(path.canonicalize().unwrap(), elsewhere.canonicalize().unwrap());
 }
 
-/// The memory bound is the host's, so a bare re-run keeps it, and `local` is how it is unbound.
-/// A path stands in for a remote: nothing to check on the Hub, and nothing is pushed to it.
+/// The memory bound is the host's, so a bare re-run keeps it, and an add naming another memory, or
+/// `local`, changes nothing. A path stands in for a remote: nothing to check on the Hub, and nothing
+/// is pushed to it.
 #[test]
-fn a_bare_re_add_keeps_the_memory_bound_and_local_unbinds() {
+fn a_bare_re_add_keeps_the_memory_bound_and_a_named_one_changes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
@@ -484,6 +501,19 @@ fn a_bare_re_add_keeps_the_memory_bound_and_local_unbinds() {
     let bound = || fs::read_to_string(&binding).ok().map(|text| text.trim().to_string());
     let memory = tmp.path().join("team-memory");
     let memory = memory.to_str().unwrap();
+    // `local` is refused before anything runs, on a host bound to no memory as on a bound one.
+    let refuses_local = || {
+        let out = funes(&home, &funes_home, &log, &["add", "clyde", "local"]);
+        let err = stderr(&out);
+        assert!(
+            !out.status.success() && err.contains("\"local\" is not a memory to bind"),
+            "{err}"
+        );
+        assert!(!log.exists(), "setup ran");
+    };
+
+    refuses_local();
+    assert!(bound().is_none());
 
     let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde", memory]);
     let transcript = String::from_utf8_lossy(&out.stdout);
@@ -507,16 +537,22 @@ fn a_bare_re_add_keeps_the_memory_bound_and_local_unbinds() {
     );
     assert_eq!(bound().as_deref(), Some(memory));
 
-    // `local` unbinds, and the note goes.
+    // On a bound host, another memory is refused before anything runs: `funes bind` changes the
+    // memory.
     fs::remove_file(&log).unwrap();
-    let out = funes(&home, &funes_home, &log, &["add", "clyde", "local"]);
-    support::assert_success(&out);
+    let out = funes(&home, &funes_home, &log, &["add", "clyde", "acme/other"]);
+    let err = stderr(&out);
     assert!(
-        fs::read_to_string(&log).unwrap().starts_with("add\n"),
-        "{}",
-        stderr(&out)
+        !out.status.success()
+            && err.contains(&format!("this host is bound to {memory}"))
+            && err.contains("`funes bind acme/other`"),
+        "{err}"
     );
-    assert!(bound().is_none(), "unbound");
+    assert!(!log.exists(), "setup ran");
+    assert_eq!(bound().as_deref(), Some(memory));
+
+    refuses_local();
+    assert_eq!(bound().as_deref(), Some(memory));
 }
 
 /// A setup that fails leaves the host bound as asked: the binding is the host's, and the next run
@@ -531,19 +567,17 @@ fn a_setup_that_fails_leaves_the_host_bound_as_asked() {
     fs::create_dir_all(home.join(".clyde")).unwrap();
     fs::write(home.join(".clyde/history.funes.jsonl"), format!("{HISTORY}\n")).unwrap();
     let binding = funes_home.join("bound");
-    let first = tmp.path().join("first-memory");
-    let first = first.to_str().unwrap();
-    let second = tmp.path().join("second-memory");
-    let second = second.to_str().unwrap();
+    let memory = tmp.path().join("team-memory");
+    let memory = memory.to_str().unwrap();
 
-    funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde", first]);
-    assert_eq!(fs::read_to_string(&binding).unwrap().trim(), first);
+    funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde"]);
+    assert!(!binding.exists());
 
-    // Rebound to another by a setup that exits before it changes anything.
+    // Bound by an add whose setup exits before it changes anything.
     let working = fs::read_to_string(source.join("setup")).unwrap();
     fs::write(source.join("setup"), format!("{working}[ \"$1\" != add ] || exit 7\n")).unwrap();
     fs::remove_file(&log).unwrap();
-    let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde", second]);
+    let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde", memory]);
     let transcript = String::from_utf8_lossy(&out.stdout);
     assert!(
         !out.status.success() && transcript.contains("exit Some(7)"),
@@ -552,19 +586,19 @@ fn a_setup_that_fails_leaves_the_host_bound_as_asked() {
     assert!(
         fs::read_to_string(&log)
             .unwrap()
-            .starts_with(&format!("add {second}\n")),
+            .starts_with(&format!("add {memory}\n")),
         "setup ran"
     );
-    assert_eq!(fs::read_to_string(&binding).unwrap().trim(), second, "bound as asked");
+    assert_eq!(fs::read_to_string(&binding).unwrap().trim(), memory, "bound as asked");
 
-    // Working again, a bare re-run follows the second: the host's.
+    // Working again, a bare re-run follows the memory: the host's.
     fs::write(source.join("setup"), working).unwrap();
     fs::remove_file(&log).unwrap();
     let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde"]);
     assert!(
         fs::read_to_string(&log)
             .unwrap()
-            .starts_with(&format!("add {second}\n")),
+            .starts_with(&format!("add {memory}\n")),
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
@@ -823,7 +857,7 @@ async fn a_bound_memory_gives_its_model_and_refuses_another() {
     ));
 
     fs::remove_file(&log).unwrap();
-    let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde", bge]);
+    let out = funes_at_a_terminal(&home, &funes_home, &log, &["bind", bge]);
     let transcript = String::from_utf8_lossy(&out.stdout);
     assert!(!out.status.success(), "{transcript}");
     assert!(transcript.contains(&format!("{bge} is embedded with")), "{transcript}");
@@ -1396,6 +1430,19 @@ fn the_memory_bound_through_one_agent_is_the_hosts() {
         fs::read_to_string(&log).unwrap()
     );
 
+    // Naming the memory the host is bound to adds as a bare add does: the other agent's setup does
+    // not run.
+    fs::remove_file(&log).unwrap();
+    let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde", memory]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    assert!(!said.contains("bound this host"), "{said}");
+    let ran = fs::read_to_string(&log).unwrap();
+    assert!(
+        ran.matches(&format!("add {memory}\n")).count() == 1 && ran.contains("FUNES_AGENT_ID=clyde\n"),
+        "{ran}"
+    );
+
     // A host from before the binding: the memory an older funes bound an agent to becomes the
     // host's on the next bare add, every agent following, the one that older funes left local
     // included, and the notes beside the agents go. A note saying `local`, which funes never
@@ -1431,18 +1478,8 @@ fn the_memory_bound_through_one_agent_is_the_hosts() {
     assert!(!home.join(".funes/agents/clyde.memory").exists());
     assert!(!home.join(".funes/agents/dotty.memory").exists());
 
-    // Unbound through one agent, such a host stays local: the note an older funes left beside
-    // that agent goes with its setup, so nothing brings the memory back on the next bare add.
-    fs::remove_file(&bound).unwrap();
-    older("clyde", memory);
-    let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde", "local"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-    assert!(!bound.exists() && !home.join(".funes/agents/clyde.memory").exists());
-    let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-    assert!(!bound.exists(), "a bare add on a local host binds nothing");
-
     // Agents bound to different memories leave such a host nothing to take.
+    fs::remove_file(&bound).unwrap();
     older("clyde", memory);
     older("dotty", "acme/other");
     let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde"]);
@@ -1495,13 +1532,146 @@ fn bind_makes_every_installed_agent_follow() {
         fs::read_to_string(&log).unwrap()
     );
 
+    // Bound to it already, the host is left as it is.
     fs::remove_file(&log).unwrap();
+    let out = funes(&home, &funes_home, &log, &["bind", memory]);
+    support::assert_success(&out);
+    assert!(out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(!log.exists(), "no setup ran");
+
     let out = funes_at_a_terminal(&home, &funes_home, &log, &["bind", "local"]);
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{said}");
     assert!(said.contains("this host is local: clyde, dotty follow."), "{said}");
     assert!(!bound.exists());
     assert_eq!(fs::read_to_string(&log).unwrap().matches("add\n").count(), 2);
+}
+
+/// `funes bind local` unbinds a host bound to the path of its own local memory.
+#[test]
+fn bind_local_unbinds_a_host_bound_to_the_local_memory_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let funes_home = tmp.path().join("funes");
+    let log = tmp.path().join("setup.log");
+    fs::create_dir_all(&home).unwrap();
+    let memory = funes_home.join("memory");
+    let bound = funes_home.join("bound");
+
+    support::assert_success(&funes(&home, &funes_home, &log, &["bind", memory.to_str().unwrap()]));
+    assert!(bound.exists());
+
+    let out = funes(&home, &funes_home, &log, &["bind", "local"]);
+    support::assert_success(&out);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("this host is local."), "{said}");
+    assert!(!bound.exists());
+}
+
+/// `funes bind` records only a memory it could check: a bare word, a memory the Hub refuses to show,
+/// and one it can't reach while the host is bound to another leave the host as it was.
+#[test]
+fn bind_refuses_a_memory_it_cannot_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let funes_home = tmp.path().join("funes");
+    let log = tmp.path().join("setup.log");
+    fs::create_dir_all(&home).unwrap();
+    let bound = funes_home.join("bound");
+
+    let out = funes(&home, &funes_home, &log, &["bind", "codex"]);
+    assert!(
+        !out.status.success() && stderr(&out).contains("\"codex\" is not a memory"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!bound.exists());
+
+    let hub = format!("HF_ENDPOINT={}", hub_refusing("401 Unauthorized"));
+    let out = run(
+        &["env", &hub, env!("CARGO_BIN_EXE_funes"), "bind", "acme/memory"],
+        &home,
+        &funes_home,
+        &log,
+    );
+    assert!(
+        !out.status.success() && stderr(&out).contains("not authorized to read hf://datasets/acme/memory"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!bound.exists());
+
+    let memory = tmp.path().join("team-memory");
+    let memory = memory.to_str().unwrap();
+    support::assert_success(&funes(&home, &funes_home, &log, &["bind", memory]));
+    let out = funes_offline_at_a_terminal(&home, &funes_home, &log, &["bind", "acme/memory"]);
+    let transcript = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !out.status.success() && transcript.contains("is unreachable right now"),
+        "{transcript}"
+    );
+    assert_eq!(fs::read_to_string(&bound).unwrap().trim(), memory);
+}
+
+/// The memory a first add offers on the Hub is checked as `funes bind` checks one: refused, it
+/// stops the add before anything is installed or bound.
+#[test]
+fn a_refused_hub_memory_stops_the_add_that_offered_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let funes_home = tmp.path().join("funes");
+    let log = tmp.path().join("setup.log");
+    bundle(&home.join("integrations/clyde"), "clyde", 1, "");
+    let script = home.join("answers.exp");
+    fs::write(&script, ANSWER_YES_TO_THE_HUB).unwrap();
+    let script = script.to_str().unwrap();
+    let hub = format!("HF_ENDPOINT={}", hub_refusing("403 Forbidden"));
+
+    let argv = [
+        "expect",
+        "-f",
+        script,
+        "--",
+        "env",
+        "-u",
+        "HF_HUB_DISABLE_IMPLICIT_TOKEN",
+        "HF_TOKEN=hf_test",
+        &hub,
+        env!("CARGO_BIN_EXE_funes"),
+        "add",
+        "clyde",
+    ];
+    let out = run(&argv, &home, &funes_home, &log);
+    let transcript = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !out.status.success() && transcript.contains("not authorized to read hf://datasets/tester/funes-memory"),
+        "{transcript}"
+    );
+    assert!(!log.exists(), "setup ran");
+    assert!(!funes_home.join("bound").exists());
+}
+
+/// A Hub that takes any token for `tester`'s and answers every other request with `refusal`.
+fn hub_refusing(refusal: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0; 8192];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let response = if request[..read].starts_with(b"GET /api/whoami-v2 ") {
+                let body = r#"{"name":"tester"}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            } else {
+                format!("HTTP/1.1 {refusal}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    format!("http://{address}")
 }
 
 /// `funes bind local` forgets what an older funes noted beside the agents, even beside one whose
@@ -1523,6 +1693,9 @@ fn bind_local_forgets_the_older_notes_whatever_the_setups_do() {
 
     let out = funes(&home, &funes_home, &log, &["bind", "local"]);
     let err = stderr(&out);
-    assert!(!out.status.success() && err.contains("clyde did not follow"), "{err}");
+    assert!(
+        !out.status.success() && err.contains("clyde did not follow") && err.contains("run `funes add clyde`"),
+        "{err}"
+    );
     assert!(!note.exists());
 }

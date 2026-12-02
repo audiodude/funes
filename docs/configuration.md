@@ -7,7 +7,7 @@ files below hold the local derived memory, incremental state, the binding, and i
 ## The funes home
 
 `FUNES_HOME` changes funes's state directory; the default is `~/.funes`. On Windows `~` is your
-user profile; [windows.md](windows.md) has the paths there.
+user profile, `%USERPROFILE%`.
 
 ```bash
 FUNES_HOME=/tmp/funes-demo funes index ./traces
@@ -95,12 +95,12 @@ file-grained cache design and cold-versus-warm behavior.
 | `HF_HUB_DISABLE_IMPLICIT_TOKEN` | Set to anything: no token is used, from the variables or a file. |
 | `HF_HOME` | Hugging Face home: the token file, and the default backend's model cache. |
 | `HF_HUB_CACHE` | Hugging Face Hub file-cache location, including cached remote-memory files. |
-| `HF_HUB_USER_AGENT_ORIGIN` | Origin hf-hub appends to the User-Agent of every Hub request. funes adds `funes/<version>` and `install/<id>` to it, keeping an origin already set, and the agent integrations add `agent/<harness>`. |
-| `DO_NOT_TRACK`, `FUNES_NO_TELEMETRY` | Either set keeps the install id out of the User-Agent. |
+| `HF_HUB_USER_AGENT_ORIGIN` | Origin hf-hub appends to the User-Agent of every Hub request. funes adds `funes/<version>` and an optional `install/<id>`, keeps caller origins such as `agent/<harness>`, and ends with an optional `os/<name>`. |
+| `DO_NOT_TRACK`, `FUNES_NO_TELEMETRY` | Either set keeps the install id and the OS out of the User-Agent. |
 | `NO_COLOR` | Disable ANSI color in human-facing terminal output. |
 | `COLUMNS` | Human-rendering width, clamped to 40–120 columns. |
 
 The host's binding is `$FUNES_HOME/bound`, written by `funes bind` alone, which `funes add <agent>
-<memory>` runs first. Each agent's registration carries a copy, kept in step by `bind` re-running
-the setups. `funes bind local` unbinds; `funes remove <agent>` removes that agent integration
-without touching the binding or the memory.
+<memory>` runs first on a local host. Each agent's registration carries a copy, kept in step by
+`bind` re-running the setups. `funes bind local` unbinds; `funes remove <agent>` removes that agent
+integration without touching the binding or the memory.

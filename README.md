@@ -38,36 +38,37 @@ The upstream installer and `funes update` instructions below do not install that
 
 ## Get funes
 
-The [installer](scripts/install.sh) detects your platform, downloads the matching prebuilt binary,
-verifies its tagged release checksum and version, and puts it on your PATH (`~/.local/bin` by
-default):
+Linux, macOS:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/audiodude/funes/main/scripts/install.sh | sh
 ```
 
-On Windows, from PowerShell — [docs/windows.md](docs/windows.md) has what differs there:
+Windows:
 
 ```powershell
 irm "https://huggingface.co/buckets/huggingface/funes/resolve/install.ps1?src=readme" | iex
 ```
 
-Then add it to your agent:
+[docs/installation.md](docs/installation.md) covers the installers' options, updating, the
+prebuilt binaries and building from source.
+
+Then add funes to your agent:
 
 ```bash
 funes add claude    # or codex, pi, hermes
 ```
 
-Another agent? Integrations their authors maintain are listed in
-[funes-integrations/COMMUNITY.md](https://github.com/huggingface/funes-integrations/blob/main/COMMUNITY.md),
-and `funes add <id> --from …` installs one from wherever it is published.
-To build and share your own, start with [Writing an integration](CONTRIBUTING.md#writing-an-integration).
+That one command sets everything up. Your agent gets `recall`, `get` and the other read tools.
+funes indexes the agent's past sessions, then keeps the index current at every turn. With a memory
+bound, it also pushes to that memory at each session boundary. After that, you just work.
+`funes status` tells you whether recall reads your own memory yet. [docs/add.md](docs/add.md)
+covers each agent, memory binding and what `funes add` does.
 
-One command onboards you: your agent gets `recall` and `get` as tools, and — for Claude, Codex, and
-Hermes — funes builds your first index, installs a hook that keeps it current every turn, and (with a
-memory bound) publishes at each session boundary. From here you just work. See
-[docs/add.md](docs/add.md) for the agents, memory binding, and what a run does; `funes status` tells
-you whether recall is reading your own memory yet.
+For another agent, see the integrations their authors maintain in
+[funes-integrations/COMMUNITY.md](https://github.com/huggingface/funes-integrations/blob/main/COMMUNITY.md).
+`funes add <id> --from …` installs one from where it is published. To write your own, start with
+[Writing an integration](CONTRIBUTING.md#writing-an-integration).
 
 Tagged binaries and their `SHA256SUMS` manifest are available from
 [GitHub Releases](https://github.com/audiodude/funes/releases):
@@ -87,13 +88,13 @@ platform (`--force` reinstalls the current one), then brings your agent integrat
 release; `funes status` tells you when a newer release is out. To build it yourself, see
 [Building from source](#building-from-source).
 
-funes names itself to the Hub: the User-Agent of its Hugging Face requests carries its version and
-an anonymous install id. The id is a random UUID kept in `~/.funes/install-id`, created on the
-first run. It derives from nothing (not your hostname, user, hardware, or Hugging Face account) and
-only lets the project count installs and active installs, local-only ones included. It goes
-nowhere but the Hub. Set `DO_NOT_TRACK=1` or `FUNES_NO_TELEMETRY=1` to leave it out. Deleting the
-file starts a new one. The installer's own downloads say only which script revision and platform
-they are for.
+funes identifies itself to the Hub. The User-Agent of its Hugging Face requests carries its version,
+its OS and an anonymous install id. That id is a random UUID, created on the first run in
+`~/.funes/install-id`. It is not derived from anything (your hostname, user, hardware or Hugging
+Face account), and it goes nowhere but the Hub. It only lets the project count installs and active
+installs, including local-only ones. Set `DO_NOT_TRACK=1` or `FUNES_NO_TELEMETRY=1` to leave the
+id and the OS out, or delete the file to start a new id. The installer's own downloads only say
+which script revision and platform they are for.
 
 ## Works across your agents (and models)
 
@@ -185,29 +186,7 @@ any cited turn in full.
 
 ## Building from source
 
-Needs a Rust toolchain and **`protoc`** — `lance`'s build scripts compile protobuf at build time
-(the finished binary does not need it). Install it one of two ways:
-
-```bash
-# System-wide:
-sudo apt-get install -y protobuf-compiler   # Debian/Ubuntu
-brew install protobuf                        # macOS
-winget install Google.Protobuf               # Windows
-```
-
-Then `cargo build --release` (binary at `target/release/funes`); `cargo test` runs the suite. The
-integration test downloads the embedder/reranker weights on first run.
-
-Inference (embedding + reranking) runs on a built-in backend — Accelerate on macOS, pure Rust on
-Linux and Windows — so the default build has no ML runtime dependency and runs on any glibc ≥ 2.35
-(Ubuntu 22.04). On macOS 15 or later, indexing embeds and recall reranks on the GPU through Metal,
-falling back to the CPU where no GPU starts. An ONNX Runtime backend is available as an opt-in
-variant:
-
-```bash
-cargo build --release --no-default-features --features onnx   # ONNX backend instead
-cargo run --release --features onnx --example score_models    # score the built-in backend against it
-```
+See [docs/installation.md](docs/installation.md#building-from-source).
 
 ## Notes
 

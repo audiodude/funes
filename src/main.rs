@@ -237,10 +237,11 @@ enum Cmd {
     /// Bind this host to a memory: every installed agent recalls from it and publishes to it.
     ///
     /// Re-runs each installed agent's setup on the memory, and does the first push when this host
-    /// has a local memory it has never published there. `local` unbinds.
+    /// has a local memory it has never published there. On a host bound to that memory already,
+    /// does nothing. `local` unbinds.
     Bind {
-        /// The memory — an `<org>/<repo>` shorthand, an `hf://…` URI, a local path, or `local`.
-        #[arg(value_name = "MEMORY")]
+        /// The memory — an `<org>/<repo>` shorthand, an `hf://…` URI, or `local`.
+        #[arg(value_name = "MEMORY", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         memory: String,
     },
     /// Add funes to a coding agent.
@@ -273,9 +274,9 @@ enum Cmd {
 // The `[MEMORY]` positional of `add`; the user-facing help comes from the field doc below.
 #[derive(Args)]
 struct AddMemory {
-    /// Memory to bind this host to first, as `funes bind` does — `<org>/<repo>`, an `hf://…` URI, or
-    /// `local`. Omitted, the agent takes the memory the host is bound to.
-    #[arg(value_name = "MEMORY")]
+    /// Memory to bind this host to first, as `funes bind` does — `<org>/<repo>` or an `hf://…` URI.
+    /// Omitted, the agent takes the memory the host is bound to.
+    #[arg(value_name = "MEMORY", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     memory: Option<String>,
 }
 
@@ -547,6 +548,13 @@ mod tests {
         for flag in ["--compact", "--force-reindex"] {
             let cli = Cli::try_parse_from(["funes", "push", "org/memory", flag]).unwrap();
             assert!(matches!(cli.cmd, Cmd::Push { compact: true, .. }), "{flag}");
+        }
+    }
+
+    #[test]
+    fn an_empty_memory_is_a_usage_error() {
+        for args in [&["funes", "bind", ""][..], &["funes", "add", "claude", ""]] {
+            assert!(Cli::try_parse_from(args).is_err(), "{args:?}");
         }
     }
 }

@@ -48,9 +48,11 @@ builds your first index from them, and, with a memory bound, does the first push
 
 A host has one memory: the one every agent on it recalls from and, for the agents with
 publishing, publishes to. `funes bind` sets it, every installed agent following, and does the first
-push to a memory this host never pushed to, which the hooks refuse ([push.md](push.md)).
-`funes add <agent> <memory>` binds the same way before installing the agent. The memory is an
-`<org>/<repo>` shorthand, a full `hf://…` URI, or `local`.
+push to a memory this host never pushed to, which the hooks refuse ([push.md](push.md)). On a host
+bound to that memory already, it does nothing. On a local host, `funes add <agent> <memory>` binds
+the same way before installing the agent. On a bound host, it takes only the memory the host is
+bound to, so a typo moves no agent. The memory is an `<org>/<repo>` shorthand or a full `hf://…`
+URI.
 
 ```bash
 funes add claude <user|org>/funes-memory   # binds this host, then installs claude on it
@@ -59,6 +61,8 @@ funes bind <user|org>/other-memory         # every installed agent follows
 funes bind local                           # back to the local memory, every agent following
 ```
 
+- A memory the Hub won't show (no token, or one without access) is refused, and so is one the Hub
+  can't be reached for while the host is bound to another.
 - A memory that does not exist on the Hub yet: `funes add` offers to create it (default no, to
   catch typos). Repositories funes creates are **private**. An existing repository keeps its
   visibility.
@@ -80,8 +84,7 @@ Re-running `funes add <agent>` does the same for one agent, and always re-runs i
 
 ```bash
 funes add codex                                                  # on the host's memory, at the catalog's newest release
-funes add codex <user|org>/funes-memory                          # binds the host first
-funes remove codex && funes add codex <user|org>/funes-memory    # from a clean slate
+funes remove codex && funes add codex                            # from a clean slate, on the host's memory
 ```
 
 When an install no longer fits this funes, every read starts with a `note:` line naming the
@@ -106,7 +109,9 @@ checkout consulted on every run instead, point `$FUNES_INTEGRATIONS` at it
 funes runs the releases it publishes without asking. Anything else, it confirms at the terminal
 before running, once until its files change, and refuses off a terminal. It also refuses files
 another user could have changed, and will not put one publisher's integration where another's is
-installed: `funes remove <id>` first.
+installed: `funes remove <id>` first. On Windows, funes can't tell who else could change a file. So
+keep `%USERPROFILE%\.funes` a folder of your profile, not a junction to a folder other users can
+write to.
 
 Integrations maintained by their authors are listed in funes-integrations'
 [COMMUNITY.md](https://github.com/huggingface/funes-integrations/blob/main/COMMUNITY.md). A listing

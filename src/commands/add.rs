@@ -24,6 +24,19 @@ pub async fn run(id: &str, memory: Option<&str>, from: Option<&str>) -> Result<(
     if !spool::is_id(id) {
         bail!("{id:?} is not an integration id (lowercase [a-z0-9_-])");
     }
+    // A memory named on a bound host is the bound one, or a typo that would move every agent.
+    // `local` is `funes bind`'s alone, kept there for compatibility.
+    let memory = match (memory, memory::binding()?) {
+        (Some(spec), _) if spec.trim() == "local" => {
+            bail!("{spec:?} is not a memory to bind — `funes add {id}` adds {id} on this host's memory")
+        }
+        (Some(spec), Some(bound)) if memory::names(spec, &bound) => None,
+        (Some(spec), Some(bound)) => bail!(
+            "this host is bound to {bound} — `funes add {id}` adds {id} on it, and `funes bind {spec}` \
+             changes the memory of every agent"
+        ),
+        (memory, _) => memory,
+    };
     let root = registry::default_root()?;
     let refresh = !root.join(id).is_dir() || from.is_some() || registry::refreshes_on_every_run(&root, id);
     let prepared = prepare_agent(id, refresh, from).await?;
@@ -38,10 +51,7 @@ pub async fn run(id: &str, memory: Option<&str>, from: Option<&str>) -> Result<(
         let integration = prepared.install(registry_root)?;
         setup_add(&integration, memory.as_deref()).with_context(|| {
             format!("the {id} integration is not set up: fix what it says, then run `funes add {id}` again")
-        })?;
-        // The note an older funes kept beside the agent is obsolete once its setup ran on the
-        // host's memory; left, a later bare add would bind the host to it again.
-        registry::bind(registry_root, id, None)
+        })
     };
     bootstrap_add(id, resolved, binds, install).await
 }
@@ -261,6 +271,7 @@ async fn offer_hub_memory() -> Result<Option<Resolved>> {
             eprintln!("can't reach the Hub right now — staying local; re-run when you're online.");
             Ok(None)
         }
+        Reachability::Unauthorized => Err(Memory::parse(&uri).unauthorized_error()),
         Reachability::Missing => {
             if confirm(
                 &format!("Create {memory} as a private dataset for your memory? [Y/n] "),

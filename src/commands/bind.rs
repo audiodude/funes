@@ -31,17 +31,29 @@ pub(crate) struct Resolved {
 /// `local`.
 pub(crate) async fn resolve_named(spec: &str) -> Result<Option<Resolved>> {
     match spec.trim() {
-        "" | "local" => Ok(None),
-        spec => Ok(Some(Resolved {
-            memory: spec.to_string(),
-            created: ensure_remote_exists(spec).await?,
-        })),
+        "local" => Ok(None),
+        spec => {
+            // An absolute path stays a memory, for the tests. A bare word is a mistyped name, or an
+            // agent's id.
+            if matches!(Memory::parse(spec), Memory::Local { path } if !path.is_absolute()) {
+                bail!("{spec:?} is not a memory — name one as `<org>/<repo>` or an `hf://…` URI");
+            }
+            Ok(Some(Resolved {
+                memory: spec.to_string(),
+                created: ensure_remote_exists(spec).await?,
+            }))
+        }
     }
 }
 
 /// `funes bind`: bind this host to `spec`, `local` to unbind, every installed agent following, then
-/// the first push when this host has a local memory and owes one.
+/// the first push when this host has a local memory and owes one. A host bound to `spec` already is
+/// left as it is.
 pub async fn run(spec: &str) -> Result<()> {
+    // `local` always runs: a host with no record may have agents an older funes bound elsewhere.
+    if spec.trim() != "local" && memory::binding()?.is_some_and(|bound| memory::names(spec, &bound)) {
+        return Ok(());
+    }
     let resolved = resolve_named(spec).await?;
     bind_host(resolved.clone(), None).await?;
     let Some(Resolved { memory, created }) = resolved else {
@@ -61,7 +73,7 @@ pub async fn run(spec: &str) -> Result<()> {
 /// Bind this host to `resolved`, `None` for its local memory: check its embedding model against
 /// the local memory's (a host with none takes it), record it, and run every installed agent's
 /// setup on it, `except` the one an add is about to install. The record stands whatever the setups
-/// do: an agent that fails to follow is reported, and `bind` again brings it along. The first push
+/// do: an agent that fails to follow is reported, and an add of it brings it along. The first push
 /// is the caller's.
 pub(crate) async fn bind_host(resolved: Option<Resolved>, except: Option<&str>) -> Result<()> {
     let memory = resolved.as_ref().map(|r| r.memory.as_str());
@@ -113,9 +125,11 @@ pub(crate) async fn bind_host(resolved: Option<Resolved>, except: Option<&str>) 
         println!("{bound}: {} follow.", followed.join(", "));
     }
     if !failed.is_empty() {
+        let readd: Vec<String> = failed.iter().map(|id| format!("`funes add {id}`")).collect();
         bail!(
-            "{} did not follow — fix what it says above, then run `funes bind` again",
-            failed.join(", ")
+            "{} did not follow — fix what it says above, then run {}",
+            failed.join(", "),
+            readd.join(", ")
         );
     }
     Ok(())
@@ -217,15 +231,18 @@ fn are(ids: &[String]) -> String {
     format!("{} {}", ids.join(", "), if ids.len() == 1 { "is" } else { "are" })
 }
 
-/// Validate an explicitly-named memory: fine if it exists or the Hub is unreachable; offer to create
-/// it if missing (default **no**, to catch typos). Returns whether it created the repo.
+/// Validate an explicitly-named memory, and offer to create it if missing (default **no**, to
+/// catch typos). Returns whether it created the repo.
 async fn ensure_remote_exists(remote: &str) -> Result<bool> {
     let target = Memory::parse(remote);
     let Memory::Remote { uri } = &target else {
         return Ok(false); // a local path — nothing to check on the Hub
     };
     match memory::remote_reachability(uri).await {
-        Reachability::Ok | Reachability::Offline => Ok(false),
+        Reachability::Ok => Ok(false),
+        Reachability::Offline if memory::binding()?.is_some() => Err(target.offline_error()),
+        Reachability::Offline => Ok(false),
+        Reachability::Unauthorized => Err(target.unauthorized_error()),
         Reachability::Missing => {
             let (owner, name, _) = hub::parse_hf(uri)?;
             if std::io::stdin().is_terminal()
