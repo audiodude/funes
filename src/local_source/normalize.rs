@@ -791,13 +791,17 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
     let allowed = match message["role"].as_str() {
         Some("bashExecution") => "role command output exitCode cancelled truncated timestamp excludeFromContext",
         Some("fileMention") => "role files timestamp",
-        _ => "api attribution completedAt content contextSnapshot credentialId details duration errorId errorMessage errorStatus inputTransformations isError liveSteered model parentIrc provider providerPayload prunedAt requestControls responseId retryRecovery role steering stopDetails stopReason timestamp toolCallId toolName ttft upstreamModel usage useless",
+        _ => "api attribution completedAt content contextSnapshot credentialId details duration errorId errorMessage errorStatus inputTransformations isError liveSteered model parentIrc provider providerPayload prunedAt requestControls requestId responseId retryRecovery role steering stopDetails stopReason timestamp toolCallId toolName ttft upstreamModel usage useless",
     };
     if !allowed_keys(message, allowed) {
         return Err(SCHEMA);
     }
     if message.get("upstreamModel").is_some_and(|v| !v.is_string())
         || message.get("credentialId").is_some_and(|v| v.as_u64().is_none())
+        // OMP 19.4 records the provider request id on assistant replies: support metadata, never evidence.
+        || message
+            .get("requestId")
+            .is_some_and(|v| message["role"] != "assistant" || !v.is_string())
     {
         return Err(SCHEMA);
     }

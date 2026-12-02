@@ -824,6 +824,7 @@ fn current_claude_and_omp_metadata_preserve_complete_turn_evidence() {
         } else {
             rows[2]["message"]["upstreamModel"] = json!("provider-model");
             rows[2]["message"]["credentialId"] = json!(42);
+            rows[2]["message"]["requestId"] = json!("req_provider_request");
         }
         let result = parse(&rows, harness, 10.0, true);
         assert_eq!(result["status"], "complete");
@@ -833,14 +834,19 @@ fn current_claude_and_omp_metadata_preserve_complete_turn_evidence() {
         assert_eq!(result["turns"][0]["items"][1]["text"], "Answer");
         assert!(!result.to_string().contains("credentialId"));
         assert!(!result.to_string().contains("provider-model"));
+        assert!(!result.to_string().contains("req_provider_request"));
         if harness == "omp" {
-            for field in ["upstreamModel", "credentialId"] {
+            for field in ["upstreamModel", "credentialId", "requestId"] {
                 let mut malformed = rows.clone();
                 malformed[2]["message"][field] = json!({"attribution": "user"});
                 let rejected = parse(&malformed, harness, 10.0, true);
                 assert_eq!(rejected["status"], "unknown_content_schema");
                 assert_eq!(rejected["turns"], json!([]));
             }
+            let mut misplaced = rows.clone();
+            misplaced[1]["message"]["requestId"] = json!("req_provider_request");
+            let rejected = parse(&misplaced, harness, 10.0, true);
+            assert_eq!(rejected["status"], "unknown_content_schema");
         }
     }
 }
