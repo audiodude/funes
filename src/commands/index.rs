@@ -519,7 +519,10 @@ const OMP_RETRYABLE_ISSUES: &[&str] = &[
 /// session header or a child whose owner is gone stays incomplete until one of those files changes.
 fn coverage_settled(coverage: &omp::Coverage) -> bool {
     !coverage.complete
-        && !coverage.issues.iter().any(|i| OMP_RETRYABLE_ISSUES.contains(&i.as_str()))
+        && !coverage
+            .issues
+            .iter()
+            .any(|i| OMP_RETRYABLE_ISSUES.contains(&i.as_str()))
         && coverage
             .dependencies
             .iter()

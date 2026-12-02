@@ -177,7 +177,9 @@ pub fn dependencies_current(path: &Path) -> bool {
 /// Whether the sidecar still describes `path` exactly as last read, missing dependencies included:
 /// a re-read could publish nothing new until the file or one of its dependencies changes.
 pub fn graph_unchanged(path: &Path) -> bool {
-    recorded_unchanged(path, |deps| deps.iter().all(|d| file_signature(&d.path).ok() == d.signature))
+    recorded_unchanged(path, |deps| {
+        deps.iter().all(|d| file_signature(&d.path).ok() == d.signature)
+    })
 }
 
 fn dependency(path: PathBuf, relation: &str, coverage: &mut Coverage) -> Dependency {
