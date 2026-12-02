@@ -1086,3 +1086,33 @@ from live transcripts: 1,150 complete, 88 `incomplete_turn`, 31
 passes. `HF_FUNES_TEST_TOKEN` stays empty. No `funes update`, `funes
 push`, release artifact, Hugging Face upload, or memory publication is part of
 this refresh. AI-assisted by Claude.
+
+### December 2, 2026 OMP 19.4.1 stable consumer refresh
+
+Builds on `87289b3` (settled incomplete OMP receipts: a truncated final record,
+missing session header or missing owner is recorded as `settled_by` and not
+re-read until the source or a recorded dependency changes; copied subagent
+transcripts no longer steal each other's provenance sidecar) and merges 17
+upstream `huggingface/funes` commits through `274ebcd` (OS tag in the Hub
+User-Agent, dropped under `DO_NOT_TRACK`; installation docs gathered in
+`docs/installation.md`; `bind local` unbind; empty-memory refusal). The only
+conflict is the README install section, which keeps this fork's GitHub
+Releases table. `cargo update` refreshes 10 lock entries within semver
+(backon, blake3, http, jiff, rustls and others).
+
+Current OMP transcripts carry two fields the reader rejected as
+`unknown_content_schema`: `requestId` (the provider request id) on assistant
+messages and `parentToolCallId` (the spawning tool call) on a child
+`session_init`. Both are accepted as strings and never exposed. On one copied
+inventory snapshot of 1,350 OMP sources the previous build (`87289b30`) reports
+1,150 complete, 87 `incomplete_turn`, 79 `unknown_content_schema`, 28
+`missing_session_header` and 6 `incomplete_write`; this build reports 1,194
+complete, 91 `incomplete_turn`, 31 `unknown_content_schema`, 28
+`missing_session_header` and 6 `incomplete_write`.
+
+`cargo fmt --check` and both clippy configurations pass, and `cargo test
+--profile ci --no-fail-fast` passes all 452 tests across 46 suites, with the
+`/tmp`-extracted, signature-checked Arch Expect 5.45.4. `scripts/test-install.sh`
+passes under `/bin/sh`. `HF_FUNES_TEST_TOKEN` stays empty. No `funes update`,
+`funes push`, release artifact, Hugging Face upload, or memory publication is
+part of this refresh. AI-assisted by Claude.
