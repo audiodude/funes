@@ -730,7 +730,7 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
         if !truth(&context.session) {
             return Err("missing_session_header");
         }
-        if !allowed_keys(row, "type id parentId timestamp runtime advisor agent compactionThreshold isolated modelRole mountedTools outputSchema outputSchemaMode perCallModel perCallModelIdentity perCallThinkingLevel readOnly readSummarize resolvedModel restrictToolNames retryFallback spawns systemPrompt task tools workPoolYieldItems")
+        if !allowed_keys(row, "type id parentId timestamp runtime advisor agent compactionThreshold isolated modelRole mountedTools outputSchema outputSchemaMode parentToolCallId perCallModel perCallModelIdentity perCallThinkingLevel readOnly readSummarize resolvedModel restrictToolNames retryFallback spawns systemPrompt task tools workPoolYieldItems")
             || !row["id"].is_string()
             || row.get("parentId").is_none()
             || !(row["parentId"].is_null() || row["parentId"].is_string())
@@ -741,6 +741,8 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
             || row
                 .get("mountedTools")
                 .is_some_and(|tools| !tools.as_array().is_some_and(|tools| tools.iter().all(Value::is_string)))
+            // OMP 19.4 names the parent's spawning tool call: provenance metadata, never evidence.
+            || row.get("parentToolCallId").is_some_and(|id| !id.is_string())
         {
             return Err(SCHEMA);
         }

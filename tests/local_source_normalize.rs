@@ -730,7 +730,8 @@ fn omp_runtime_identity_and_current_child_initialization_are_tolerated() {
             "perCallModel":true,"perCallModelIdentity":"test/model","perCallThinkingLevel":null,
             "retryFallback":"subagent:worker","restrictToolNames":true,"advisor":"on",
             "compactionThreshold":{"thresholdPercent":80,"thresholdTokens":1000},"isolated":false,
-            "workPoolYieldItems":[],"readOnly":true,"readSummarize":false,"spawns":""}),
+            "workPoolYieldItems":[],"readOnly":true,"readSummarize":false,"spawns":"",
+            "parentToolCallId":"PRIVATE_CALL"}),
     );
     rows.insert(
         2,
@@ -762,6 +763,9 @@ fn omp_runtime_identity_and_current_child_initialization_are_tolerated() {
     assert_eq!(parse(&broken, "omp", 10.0, true)["status"], "unknown_content_schema");
     let mut broken = rows.clone();
     broken[1]["mountedTools"] = json!([1]);
+    assert_eq!(parse(&broken, "omp", 10.0, true)["status"], "unknown_content_schema");
+    let mut broken = rows.clone();
+    broken[1]["parentToolCallId"] = json!(7);
     assert_eq!(parse(&broken, "omp", 10.0, true)["status"], "unknown_content_schema");
     let mut broken = rows;
     broken[1]["systemPrompt"] = json!([{"text":"PRIVATE"}]);
