@@ -359,7 +359,7 @@ pub const DEFAULT_CANDIDATES: usize = 30;
 /// than the hits, so the cut has something to choose. On the labeled sets, reranking the default
 /// pool finds a third more answers in the same 8 hits and puts the answer first twice as often, and
 /// the gain holds from the smallest pools: 10 rows for 8 hits find 12 more answers on funes-memory
-/// and lose none (funes-recall-benchmark, 2026-10-28). So the line sits right above `k`, at an extra
+/// and lose none (funes-recall-eval, 2026-10-28). So the line sits right above `k`, at an extra
 /// latency of typically seconds, growing with the pool. A pool of `k` rows or fewer is read whole,
 /// in the fused order, and loads no reranker.
 pub fn reranks(k: usize, pool: usize) -> bool {
@@ -406,33 +406,6 @@ pub async fn recall_with_progress(
     })
 }
 
-/// The hits of a recall before their exchange frame, for tooling that studies the pool rather than
-/// the reply. `progress` hears a short label as each slow phase starts.
-pub async fn ranked_hits(
-    target: impl Into<Target>,
-    query: String,
-    k: usize,
-    candidates: usize,
-    filter: RecallFilter,
-    progress: &(dyn Fn(&str) + Sync),
-) -> Result<Ranked> {
-    rank_target(&target.into(), query, k, candidates, filter, progress).await
-}
-
-/// [`ranked_hits`] over a resolved target.
-async fn rank_target(
-    target: &Target,
-    query: String,
-    k: usize,
-    candidates: usize,
-    filter: RecallFilter,
-    progress: &(dyn Fn(&str) + Sync),
-) -> Result<Ranked> {
-    let search = Search::new(query, candidates, filter)?;
-    let pools = target.candidates(&search, progress).await?;
-    search.rank(pools, k, progress).await
-}
-
 /// The hits of a recall over what `target` reads, each framed by its exchange: the degradation note
 /// (empty when the memory opened normally) and the scored hits, best first.
 pub async fn recall_hits(
@@ -444,7 +417,9 @@ pub async fn recall_hits(
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<(String, Vec<(Hit, f64)>)> {
     let target = target.into();
-    let mut ranked = rank_target(&target, query, k, candidates, filter, progress).await?;
+    let search = Search::new(query, candidates, filter)?;
+    let pools = target.candidates(&search, progress).await?;
+    let mut ranked = search.rank(pools, k, progress).await?;
     ranked.frame(&target, progress).await?;
     Ok((ranked.note, ranked.hits))
 }

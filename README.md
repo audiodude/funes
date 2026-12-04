@@ -4,8 +4,8 @@
 
 # funes
 
-**Durable memory for your AI coding agents.** `funes` indexes your past sessions across Claude
-Code, Codex, pi, and Hermes and lets any agent recall the past decisions, rationale, and findings.
+**Durable memory for your AI coding agents.** `funes` indexes your past sessions across all of them
+and lets any agent recall the past decisions, rationale, and findings.
 Your memory is a dataset you can publish to the Hugging Face Hub — then any machine, teammate, or
 agent can recall from it.
 
@@ -21,7 +21,7 @@ The upstream installer and `funes update` instructions below do not install that
 ## Features at a glance
 
 - **Your agent recalls your past work.** The model spontaneously uses `funes` to recall prior decisions, rationale, and findings mid-task.
-- **One memory across your agents.** Index Claude Code, Codex, pi, and Hermes into a single memory;
+- **One memory across your agents.** Each agent you add indexes into a single memory;
   recall spans all of them, and every hit shows which agent it came from.
 - **Your memory is a Hugging Face dataset.** Publish it to the Hugging Face Hub; a teammate,
   another of your machines — or anyone, if you make it public — recalls from it with one flag.
@@ -53,17 +53,24 @@ irm "https://huggingface.co/buckets/huggingface/funes/resolve/install.ps1?src=re
 [docs/installation.md](docs/installation.md) covers the installers' options, updating, the
 prebuilt binaries and building from source.
 
-Then add funes to your agent:
+Then add funes to your agent, with its id from this list:
+
+<a href="https://github.com/huggingface/funes-integrations#readme">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://huggingface.co/buckets/huggingface/funes-integrations/resolve/badge-dark.svg">
+    <img alt="The maintained integrations, with the id and newest release of each" src="https://huggingface.co/buckets/huggingface/funes-integrations/resolve/badge-light.svg">
+  </picture>
+</a>
 
 ```bash
-funes add claude    # or codex, pi, hermes
+funes add <agent>
 ```
 
 That one command sets everything up. Your agent gets `recall`, `get` and the other read tools.
 funes indexes the agent's past sessions, then keeps the index current at every turn. With a memory
 bound, it also pushes to that memory at each session boundary. After that, you just work.
 `funes status` tells you whether recall reads your own memory yet. [docs/add.md](docs/add.md)
-covers each agent, memory binding and what `funes add` does.
+covers memory binding and what `funes add` does.
 
 For another agent, see the integrations their authors maintain in
 [funes-integrations/COMMUNITY.md](https://github.com/huggingface/funes-integrations/blob/main/COMMUNITY.md).
@@ -98,7 +105,7 @@ which script revision and platform they are for.
 
 ## Works across your agents (and models)
 
-Your memory isn't tied to one tool. Because Claude Code, Codex, pi, and Hermes all index into a single
+Your memory isn't tied to one tool. Because every agent you add indexes into a single
 memory, you can **switch agents without losing anything** — start a task in Claude Code, pick it up
 in Codex next week, and each one recalls the *entire* history, not just its own sessions (every hit
 shows which agent it came from). Another agent can join by writing its sessions as
