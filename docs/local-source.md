@@ -1116,3 +1116,34 @@ complete, 91 `incomplete_turn`, 31 `unknown_content_schema`, 28
 passes under `/bin/sh`. `HF_FUNES_TEST_TOKEN` stays empty. No `funes update`,
 `funes push`, release artifact, Hugging Face upload, or memory publication is
 part of this refresh. AI-assisted by Claude.
+
+### December 4, 2026 OMP 19.4.4 stable consumer refresh
+
+Builds on `update-stable1941` (`06fcb9c`) and merges 11 upstream
+`huggingface/funes` commits through `3847781` (MCP instructions ask the agent
+to recall the user's guidelines before a new action; recall headers slice the
+session-id prefix by character; benchmark scorers dropped). The only conflict
+is the recall header in `src/ui/render.rs`: OMP hits keep their full session
+id (UUIDv7 prefixes collide across OMP sessions) and other harnesses use
+upstream's `short_session_id`. `cargo update` refreshes 14 lock entries within
+semver (anstream/anstyle, cc, rmcp, rustls and others).
+
+OMP 19.4.4 persists four fields the reader rejected as
+`unknown_content_schema`: `richText` (the composer's structured prompt) on
+user messages, `errorModelScoped` on failed assistant replies, the
+`sampling_change` entry (session sampling overrides), and `memory` on a child
+`session_init`. Each is accepted only on its own carrier and with its own
+shape, and none is exposed; the user's provider `content` stays the only
+evidence. On one copied inventory snapshot of 1,370 OMP sources the previous
+build (`2595b78e`) reports 1,207 complete, 90 `incomplete_turn`, 33
+`unknown_content_schema`, 34 `missing_session_header` and 6
+`incomplete_write`; this build reports 1,208 complete and 32
+`unknown_content_schema` (the snapshot's only 19.4.4 transcript moves to
+complete; the remaining 32 predate 19.4.2), with the other counts unchanged.
+
+`cargo fmt --check` and both clippy configurations pass, and `cargo test
+--profile ci --no-fail-fast` passes all 454 tests across 46 suites, with the
+`/tmp`-extracted, signature-checked Arch Expect 5.45.4. `scripts/test-install.sh`
+passes under `/bin/sh`. `HF_FUNES_TEST_TOKEN` stays empty. No `funes update`,
+`funes push`, release artifact, Hugging Face upload, or memory publication is
+part of this refresh. AI-assisted by Claude.
