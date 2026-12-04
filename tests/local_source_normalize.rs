@@ -731,7 +731,7 @@ fn omp_runtime_identity_and_current_child_initialization_are_tolerated() {
             "retryFallback":"subagent:worker","restrictToolNames":true,"advisor":"on",
             "compactionThreshold":{"thresholdPercent":80,"thresholdTokens":1000},"isolated":false,
             "workPoolYieldItems":[],"readOnly":true,"readSummarize":false,"spawns":"",
-            "parentToolCallId":"PRIVATE_CALL"}),
+            "parentToolCallId":"PRIVATE_CALL","memory":false}),
     );
     rows.insert(
         2,
@@ -766,6 +766,9 @@ fn omp_runtime_identity_and_current_child_initialization_are_tolerated() {
     assert_eq!(parse(&broken, "omp", 10.0, true)["status"], "unknown_content_schema");
     let mut broken = rows.clone();
     broken[1]["parentToolCallId"] = json!(7);
+    assert_eq!(parse(&broken, "omp", 10.0, true)["status"], "unknown_content_schema");
+    let mut broken = rows.clone();
+    broken[1]["memory"] = json!("off");
     assert_eq!(parse(&broken, "omp", 10.0, true)["status"], "unknown_content_schema");
     let mut broken = rows;
     broken[1]["systemPrompt"] = json!([{"text":"PRIVATE"}]);
@@ -829,6 +832,9 @@ fn current_claude_and_omp_metadata_preserve_complete_turn_evidence() {
             rows[2]["message"]["upstreamModel"] = json!("provider-model");
             rows[2]["message"]["credentialId"] = json!(42);
             rows[2]["message"]["requestId"] = json!("req_provider_request");
+            rows[2]["message"]["errorModelScoped"] = json!(false);
+            rows[1]["message"]["richText"] =
+                json!(["PRIVATE RICH ", {"type":"secret","id":"PRIVATE_SECRET"}, {"type":"md","data":"PRIVATE MD"}]);
         }
         let result = parse(&rows, harness, 10.0, true);
         assert_eq!(result["status"], "complete");
@@ -839,18 +845,32 @@ fn current_claude_and_omp_metadata_preserve_complete_turn_evidence() {
         assert!(!result.to_string().contains("credentialId"));
         assert!(!result.to_string().contains("provider-model"));
         assert!(!result.to_string().contains("req_provider_request"));
+        assert!(!result.to_string().contains("PRIVATE"));
+        assert!(!result.to_string().contains("errorModelScoped"));
         if harness == "omp" {
-            for field in ["upstreamModel", "credentialId", "requestId"] {
+            for field in ["upstreamModel", "credentialId", "requestId", "errorModelScoped"] {
                 let mut malformed = rows.clone();
                 malformed[2]["message"][field] = json!({"attribution": "user"});
                 let rejected = parse(&malformed, harness, 10.0, true);
                 assert_eq!(rejected["status"], "unknown_content_schema");
                 assert_eq!(rejected["turns"], json!([]));
             }
-            let mut misplaced = rows.clone();
-            misplaced[1]["message"]["requestId"] = json!("req_provider_request");
-            let rejected = parse(&misplaced, harness, 10.0, true);
-            assert_eq!(rejected["status"], "unknown_content_schema");
+            let mut malformed = rows.clone();
+            malformed[1]["message"]["richText"] = json!("PRIVATE RICH");
+            assert_eq!(
+                parse(&malformed, harness, 10.0, true)["status"],
+                "unknown_content_schema"
+            );
+            for (row, field, value) in [
+                (1, "requestId", json!("req_provider_request")),
+                (1, "errorModelScoped", json!(true)),
+                (2, "richText", json!(["PRIVATE RICH"])),
+            ] {
+                let mut misplaced = rows.clone();
+                misplaced[row]["message"][field] = value;
+                let rejected = parse(&misplaced, harness, 10.0, true);
+                assert_eq!(rejected["status"], "unknown_content_schema");
+            }
         }
     }
 }
@@ -901,6 +921,40 @@ fn omp_mode_changes_reject_unknown_or_malformed_settings() {
         rows.insert(2, mode);
         rows[3]["parentId"] = json!("mode");
         let result = parse(&rows, "omp", 10.0, true);
+        assert_eq!(result["status"], "unknown_content_schema");
+        assert_eq!(result["turns"], json!([]));
+    }
+}
+
+#[test]
+fn omp_sampling_changes_preserve_lineage_and_time_without_exposing_values() {
+    let mut rows = conversation("omp");
+    rows.insert(
+        2,
+        json!({"type":"sampling_change","id":"sampling","parentId":"u","timestamp":2,
+            "sampling":{"temperature":0.123456,"topP":0.654321,"topK":40}}),
+    );
+    rows[3]["parentId"] = json!("sampling");
+    let result = parse(&rows, "omp", 10.0, true);
+    assert_eq!(result["status"], "complete", "{result}");
+    assert_eq!(result["turns"][0]["message_ids"], json!(["u", "a"]));
+    assert_eq!(result["turns"][0]["boundaries"][1]["time"].as_f64(), Some(2.0));
+    assert!(!result.to_string().contains("0.123456"));
+    assert!(!result.to_string().contains("0.654321"));
+
+    rows[2]["sampling"] = json!({});
+    assert_eq!(parse(&rows, "omp", 10.0, true)["status"], "complete");
+    for (field, value) in [
+        ("sampling", Value::Null),
+        ("sampling", json!({"seed":1})),
+        ("sampling", json!({"temperature":"PRIVATE"})),
+        ("parentId", json!(1)),
+        ("id", Value::Null),
+        ("extra", json!(true)),
+    ] {
+        let mut broken = rows.clone();
+        broken[2][field] = value;
+        let result = parse(&broken, "omp", 10.0, true);
         assert_eq!(result["status"], "unknown_content_schema");
         assert_eq!(result["turns"], json!([]));
     }

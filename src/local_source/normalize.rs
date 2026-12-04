@@ -730,7 +730,7 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
         if !truth(&context.session) {
             return Err("missing_session_header");
         }
-        if !allowed_keys(row, "type id parentId timestamp runtime advisor agent compactionThreshold isolated modelRole mountedTools outputSchema outputSchemaMode parentToolCallId perCallModel perCallModelIdentity perCallThinkingLevel readOnly readSummarize resolvedModel restrictToolNames retryFallback spawns systemPrompt task tools workPoolYieldItems")
+        if !allowed_keys(row, "type id parentId timestamp runtime advisor agent compactionThreshold isolated memory modelRole mountedTools outputSchema outputSchemaMode parentToolCallId perCallModel perCallModelIdentity perCallThinkingLevel readOnly readSummarize resolvedModel restrictToolNames retryFallback spawns systemPrompt task tools workPoolYieldItems")
             || !row["id"].is_string()
             || row.get("parentId").is_none()
             || !(row["parentId"].is_null() || row["parentId"].is_string())
@@ -743,6 +743,8 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
                 .is_some_and(|tools| !tools.as_array().is_some_and(|tools| tools.iter().all(Value::is_string)))
             // OMP 19.4 names the parent's spawning tool call: provenance metadata, never evidence.
             || row.get("parentToolCallId").is_some_and(|id| !id.is_string())
+            // OMP 19.4.4 records the agent's memory setting: settings metadata, never evidence.
+            || row.get("memory").is_some_and(|memory| !memory.is_boolean())
         {
             return Err(SCHEMA);
         }
@@ -764,6 +766,22 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
             return Err(SCHEMA);
         }
         // Settings metadata: retain lineage/time, never expose mode-specific data.
+        return Ok(event);
+    }
+    if kind == "sampling_change" {
+        // OMP 19.4.4 session-wide sampling overrides: retain lineage/time, never expose the values.
+        if !allowed_keys(row, "type id parentId timestamp runtime sampling")
+            || !row["id"].is_string()
+            || row.get("parentId").is_none()
+            || !(row["parentId"].is_null() || row["parentId"].is_string())
+            || !row["sampling"].as_object().is_some_and(|sampling| {
+                sampling
+                    .iter()
+                    .all(|(key, value)| matches!(key.as_str(), "temperature" | "topP" | "topK") && value.is_number())
+            })
+        {
+            return Err(SCHEMA);
+        }
         return Ok(event);
     }
     if one_of(kind, "reset_boundary compaction branch_summary") {
@@ -793,7 +811,7 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
     let allowed = match message["role"].as_str() {
         Some("bashExecution") => "role command output exitCode cancelled truncated timestamp excludeFromContext",
         Some("fileMention") => "role files timestamp",
-        _ => "api attribution completedAt content contextSnapshot credentialId details duration errorId errorMessage errorStatus inputTransformations isError liveSteered model parentIrc provider providerPayload prunedAt requestControls requestId responseId retryRecovery role steering stopDetails stopReason timestamp toolCallId toolName ttft upstreamModel usage useless",
+        _ => "api attribution completedAt content contextSnapshot credentialId details duration errorId errorMessage errorModelScoped errorStatus inputTransformations isError liveSteered model parentIrc provider providerPayload prunedAt requestControls requestId responseId retryRecovery richText role steering stopDetails stopReason timestamp toolCallId toolName ttft upstreamModel usage useless",
     };
     if !allowed_keys(message, allowed) {
         return Err(SCHEMA);
@@ -804,6 +822,15 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
         || message
             .get("requestId")
             .is_some_and(|v| message["role"] != "assistant" || !v.is_string())
+        // OMP 19.4.4 marks a per-model usage limit on a failed assistant reply: support metadata, never evidence.
+        || message
+            .get("errorModelScoped")
+            .is_some_and(|v| message["role"] != "assistant" || !v.is_boolean())
+        // OMP 19.4.4 keeps the structured composer prompt beside the user's provider `content`; only
+        // `content` is evidence, so the structured copy (atoms, secret references) is never exposed.
+        || message
+            .get("richText")
+            .is_some_and(|v| message["role"] != "user" || !v.is_array())
     {
         return Err(SCHEMA);
     }
