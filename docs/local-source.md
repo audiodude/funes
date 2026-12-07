@@ -1147,3 +1147,28 @@ complete; the remaining 32 predate 19.4.2), with the other counts unchanged.
 passes under `/bin/sh`. `HF_FUNES_TEST_TOKEN` stays empty. No `funes update`,
 `funes push`, release artifact, Hugging Face upload, or memory publication is
 part of this refresh. AI-assisted by Claude.
+
+### December 7, 2026 OMP 19.4.8 stable consumer refresh
+
+Builds on `update-stable1944` (`96c8656`); upstream `huggingface/funes` has no
+new commits since `3847781`. `cargo update` refreshes 11 lock entries within
+semver (ahash, getrandom, memchr, serde_json, ureq and others).
+
+OMP 19.4.8 records three child `session_init` fields the reader rejected as
+`unknown_content_schema`: `skills` and `hiddenSkills` (the subagent's skill
+allowlist, string arrays) and `taskEffortCeiling` (a boolean). Each is accepted
+with its shape checked and none is exposed. The new header fields
+`forkTrigger`, `forkedAt` and `branchOf` were already tolerated, because header
+keys are not schema-checked; the reader test now pins that. On one copied
+inventory snapshot of 1,414 OMP sources the previous build (`b5f24979`) and
+this build report identical outcomes (1,245 complete, 90 `incomplete_turn`, 32
+`unknown_content_schema`, 40 `missing_session_header`, 6 `incomplete_write`,
+1 `oversized_source`) with the same `unknown_content_schema` sources; no
+transcript in the snapshot carries the new child fields yet.
+
+`cargo fmt --check` and both clippy configurations pass, and `cargo test
+--profile ci --no-fail-fast` passes all 454 tests across 46 suites, with the
+`/tmp`-extracted, signature-checked Arch Expect 5.45.4. `scripts/test-install.sh`
+passes under `/bin/sh`. `HF_FUNES_TEST_TOKEN` stays empty. No `funes update`,
+`funes push`, release artifact, Hugging Face upload, or memory publication is
+part of this refresh. AI-assisted by Claude.
