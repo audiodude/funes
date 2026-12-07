@@ -731,8 +731,13 @@ fn omp_runtime_identity_and_current_child_initialization_are_tolerated() {
             "retryFallback":"subagent:worker","restrictToolNames":true,"advisor":"on",
             "compactionThreshold":{"thresholdPercent":80,"thresholdTokens":1000},"isolated":false,
             "workPoolYieldItems":[],"readOnly":true,"readSummarize":false,"spawns":"",
-            "parentToolCallId":"PRIVATE_CALL","memory":false}),
+            "parentToolCallId":"PRIVATE_CALL","memory":false,"taskEffortCeiling":true,
+            "skills":["PRIVATE_SKILL","hidden"],"hiddenSkills":["hidden"]}),
     );
+    // OMP 19.4.8 headers record how a session was made from its parent.
+    rows[0]["forkTrigger"] = json!("retry");
+    rows[0]["forkedAt"] = Value::Null;
+    rows[0]["branchOf"] = json!("PRIVATE_BRANCH");
     rows.insert(
         2,
         json!({"type":"mode_change","id":"mode","parentId":"init","timestamp":0,"runtime":runtime,"mode":"none"}),
@@ -770,6 +775,14 @@ fn omp_runtime_identity_and_current_child_initialization_are_tolerated() {
     let mut broken = rows.clone();
     broken[1]["memory"] = json!("off");
     assert_eq!(parse(&broken, "omp", 10.0, true)["status"], "unknown_content_schema");
+    let mut broken = rows.clone();
+    broken[1]["taskEffortCeiling"] = json!("yes");
+    assert_eq!(parse(&broken, "omp", 10.0, true)["status"], "unknown_content_schema");
+    for key in ["skills", "hiddenSkills"] {
+        let mut broken = rows.clone();
+        broken[1][key] = json!([{"name":"PRIVATE"}]);
+        assert_eq!(parse(&broken, "omp", 10.0, true)["status"], "unknown_content_schema");
+    }
     let mut broken = rows;
     broken[1]["systemPrompt"] = json!([{"text":"PRIVATE"}]);
     assert_eq!(parse(&broken, "omp", 10.0, true)["status"], "unknown_content_schema");

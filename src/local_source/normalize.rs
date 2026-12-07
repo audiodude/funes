@@ -730,7 +730,7 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
         if !truth(&context.session) {
             return Err("missing_session_header");
         }
-        if !allowed_keys(row, "type id parentId timestamp runtime advisor agent compactionThreshold isolated memory modelRole mountedTools outputSchema outputSchemaMode parentToolCallId perCallModel perCallModelIdentity perCallThinkingLevel readOnly readSummarize resolvedModel restrictToolNames retryFallback spawns systemPrompt task tools workPoolYieldItems")
+        if !allowed_keys(row, "type id parentId timestamp runtime advisor agent compactionThreshold hiddenSkills isolated memory modelRole mountedTools outputSchema outputSchemaMode parentToolCallId perCallModel perCallModelIdentity perCallThinkingLevel readOnly readSummarize resolvedModel restrictToolNames retryFallback skills spawns systemPrompt task taskEffortCeiling tools workPoolYieldItems")
             || !row["id"].is_string()
             || row.get("parentId").is_none()
             || !(row["parentId"].is_null() || row["parentId"].is_string())
@@ -745,6 +745,12 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
             || row.get("parentToolCallId").is_some_and(|id| !id.is_string())
             // OMP 19.4.4 records the agent's memory setting: settings metadata, never evidence.
             || row.get("memory").is_some_and(|memory| !memory.is_boolean())
+            // OMP 19.4.8 records skill allowlists and the effort-ceiling hold: revival metadata, never evidence.
+            || ["skills", "hiddenSkills"].iter().any(|key| {
+                row.get(*key)
+                    .is_some_and(|names| !names.as_array().is_some_and(|names| names.iter().all(Value::is_string)))
+            })
+            || row.get("taskEffortCeiling").is_some_and(|ceiling| !ceiling.is_boolean())
         {
             return Err(SCHEMA);
         }
