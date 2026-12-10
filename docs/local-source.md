@@ -1172,3 +1172,39 @@ transcript in the snapshot carries the new child fields yet.
 passes under `/bin/sh`. `HF_FUNES_TEST_TOKEN` stays empty. No `funes update`,
 `funes push`, release artifact, Hugging Face upload, or memory publication is
 part of this refresh. AI-assisted by Claude.
+
+### December 10, 2026 OMP 19.4.11 stable consumer refresh
+
+Builds on `update-stable1948` (`f02816f`) and merges 17 upstream
+`huggingface/funes` commits through `725c363` (`funes export` to ATIF,
+`--repo` matching every turn, optional `model`/`is_error` turn fields and
+nullable `tool_use_id`/`cwd` chunk columns that evolve an existing dataset on
+append, one codegen unit per dependency). The merge was clean; the OMP reader
+leaves the new `model` and `is_error` fields unset, so chunk identity is
+unchanged. `cargo update` refreshes 30 lock entries within semver (rmcp
+3.13.0, serde 1.0.230, hyper 1.13.1, xet 1.8.2 and others).
+
+OMP 19.4.11 records fields the reader rejected as `unknown_content_schema`:
+child `session_init` `mcpServers` (the subagent's MCP server allowlist, a
+string array) and `cacheRetention` (`auto`, `short`, `long` or `none`);
+assistant `errorInternal` (a boolean), `providerRetries` (objects of `at`,
+`attempt`, `delayMs` and optional `maxAttempts`, `status`, `reason`) and
+`longestSilenceMs` (a number); and tool-result `collapsedAt` (a number, set
+when context shaking collapses a tool exchange). Each is accepted only on its
+own role with its shape checked, and none is exposed. A collapsed exchange
+also appends an OMP-authored `[collapsed N tool calls …]` note to the
+assistant's text, which reads as ordinary assistant text. On one copied
+inventory snapshot of 1,422 OMP sources the previous build (`63f415df`) and
+this build report identical outcomes (1,251 complete, 90 `incomplete_turn`,
+32 `unknown_content_schema`, 42 `missing_session_header`, 6
+`incomplete_write`, 1 `oversized_source`); no transcript in it carries the
+new fields yet. A copy of the live semantic memory (20,397+ chunks) was read,
+appended with a 19.4.11 transcript and compacted by this build, and the
+previous build still read the evolved copy.
+
+`cargo fmt --check` and both clippy configurations pass, and `cargo test
+--profile ci --no-fail-fast` passes all 470 tests across 47 suites, with the
+`/tmp`-extracted, signature-checked Arch Expect 5.45.4-5.
+`scripts/test-install.sh` passes under `/bin/sh`. `HF_FUNES_TEST_TOKEN` stays
+empty. No `funes update`, `funes push`, release artifact, Hugging Face upload,
+or memory publication is part of this refresh. AI-assisted by Claude.
