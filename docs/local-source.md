@@ -1198,7 +1198,7 @@ inventory snapshot of 1,422 OMP sources the previous build (`63f415df`) and
 this build report identical outcomes (1,251 complete, 90 `incomplete_turn`,
 32 `unknown_content_schema`, 42 `missing_session_header`, 6
 `incomplete_write`, 1 `oversized_source`); no transcript in it carries the
-new fields yet. A copy of the live semantic memory (20,397+ chunks) was read,
+new fields yet. A copy of the live semantic memory (20,526 chunks, 1,309 sessions) was read,
 appended with a 19.4.11 transcript and compacted by this build, and the
 previous build still read the evolved copy.
 
