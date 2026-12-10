@@ -730,7 +730,7 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
         if !truth(&context.session) {
             return Err("missing_session_header");
         }
-        if !allowed_keys(row, "type id parentId timestamp runtime advisor agent compactionThreshold hiddenSkills isolated memory modelRole mountedTools outputSchema outputSchemaMode parentToolCallId perCallModel perCallModelIdentity perCallThinkingLevel readOnly readSummarize resolvedModel restrictToolNames retryFallback skills spawns systemPrompt task taskEffortCeiling tools workPoolYieldItems")
+        if !allowed_keys(row, "type id parentId timestamp runtime advisor agent cacheRetention compactionThreshold hiddenSkills isolated mcpServers memory modelRole mountedTools outputSchema outputSchemaMode parentToolCallId perCallModel perCallModelIdentity perCallThinkingLevel readOnly readSummarize resolvedModel restrictToolNames retryFallback skills spawns systemPrompt task taskEffortCeiling tools workPoolYieldItems")
             || !row["id"].is_string()
             || row.get("parentId").is_none()
             || !(row["parentId"].is_null() || row["parentId"].is_string())
@@ -746,11 +746,16 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
             // OMP 19.4.4 records the agent's memory setting: settings metadata, never evidence.
             || row.get("memory").is_some_and(|memory| !memory.is_boolean())
             // OMP 19.4.8 records skill allowlists and the effort-ceiling hold: revival metadata, never evidence.
-            || ["skills", "hiddenSkills"].iter().any(|key| {
+            || ["skills", "hiddenSkills", "mcpServers"].iter().any(|key| {
                 row.get(*key)
                     .is_some_and(|names| !names.as_array().is_some_and(|names| names.iter().all(Value::is_string)))
             })
             || row.get("taskEffortCeiling").is_some_and(|ceiling| !ceiling.is_boolean())
+            // OMP 19.4.11 records the child's MCP server allowlist (above) and its prompt-cache
+            // retention override: revival metadata, never evidence.
+            || row
+                .get("cacheRetention")
+                .is_some_and(|retention| !one_of(retention, "auto short long none"))
         {
             return Err(SCHEMA);
         }
@@ -817,7 +822,7 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
     let allowed = match message["role"].as_str() {
         Some("bashExecution") => "role command output exitCode cancelled truncated timestamp excludeFromContext",
         Some("fileMention") => "role files timestamp",
-        _ => "api attribution completedAt content contextSnapshot credentialId details duration errorId errorMessage errorModelScoped errorStatus inputTransformations isError liveSteered model parentIrc provider providerPayload prunedAt requestControls requestId responseId retryRecovery richText role steering stopDetails stopReason timestamp toolCallId toolName ttft upstreamModel usage useless",
+        _ => "api attribution collapsedAt completedAt content contextSnapshot credentialId details duration errorId errorInternal errorMessage errorModelScoped errorStatus inputTransformations isError liveSteered longestSilenceMs model parentIrc provider providerPayload providerRetries prunedAt requestControls requestId responseId retryRecovery richText role steering stopDetails stopReason timestamp toolCallId toolName ttft upstreamModel usage useless",
     };
     if !allowed_keys(message, allowed) {
         return Err(SCHEMA);
@@ -837,6 +842,31 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
         || message
             .get("richText")
             .is_some_and(|v| message["role"] != "user" || !v.is_array())
+        // OMP 19.4.11 diagnostics on assistant replies (harness-internal failure flag, the provider's own
+        // retries, the longest stream silence) and the collapse time of a tool result shaken out of
+        // context: support metadata, never evidence.
+        || message
+            .get("errorInternal")
+            .is_some_and(|v| message["role"] != "assistant" || !v.is_boolean())
+        || message
+            .get("longestSilenceMs")
+            .is_some_and(|v| message["role"] != "assistant" || !v.is_number())
+        || message.get("providerRetries").is_some_and(|v| {
+            message["role"] != "assistant"
+                || !v.as_array().is_some_and(|retries| {
+                    retries.iter().all(|retry| {
+                        allowed_keys(retry, "at attempt maxAttempts status reason delayMs")
+                            && ["at", "attempt", "delayMs"].iter().all(|key| retry[*key].is_number())
+                            && ["maxAttempts", "status"]
+                                .iter()
+                                .all(|key| retry.get(*key).is_none_or(Value::is_number))
+                            && retry.get("reason").is_none_or(Value::is_string)
+                    })
+                })
+        })
+        || message
+            .get("collapsedAt")
+            .is_some_and(|v| message["role"] != "toolResult" || !v.is_number())
     {
         return Err(SCHEMA);
     }

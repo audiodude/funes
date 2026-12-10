@@ -732,7 +732,8 @@ fn omp_runtime_identity_and_current_child_initialization_are_tolerated() {
             "compactionThreshold":{"thresholdPercent":80,"thresholdTokens":1000},"isolated":false,
             "workPoolYieldItems":[],"readOnly":true,"readSummarize":false,"spawns":"",
             "parentToolCallId":"PRIVATE_CALL","memory":false,"taskEffortCeiling":true,
-            "skills":["PRIVATE_SKILL","hidden"],"hiddenSkills":["hidden"]}),
+            "skills":["PRIVATE_SKILL","hidden"],"hiddenSkills":["hidden"],
+            "mcpServers":["PRIVATE_MCP"],"cacheRetention":"long"}),
     );
     // OMP 19.4.8 headers record how a session was made from its parent.
     rows[0]["forkTrigger"] = json!("retry");
@@ -778,7 +779,10 @@ fn omp_runtime_identity_and_current_child_initialization_are_tolerated() {
     let mut broken = rows.clone();
     broken[1]["taskEffortCeiling"] = json!("yes");
     assert_eq!(parse(&broken, "omp", 10.0, true)["status"], "unknown_content_schema");
-    for key in ["skills", "hiddenSkills"] {
+    let mut broken = rows.clone();
+    broken[1]["cacheRetention"] = json!("forever");
+    assert_eq!(parse(&broken, "omp", 10.0, true)["status"], "unknown_content_schema");
+    for key in ["skills", "hiddenSkills", "mcpServers"] {
         let mut broken = rows.clone();
         broken[1][key] = json!([{"name":"PRIVATE"}]);
         assert_eq!(parse(&broken, "omp", 10.0, true)["status"], "unknown_content_schema");
@@ -806,7 +810,8 @@ fn omp_auxiliary_messages_preserve_lineage_and_boundaries_without_private_payloa
                 "stopReason":"stop","usage":{}}),
             json!({"type":"message","id":"tool","parentId":"usage","timestamp":2,
                 "message":{"role":"toolResult","timestamp":2000,"content":[{"type":"text","text":"PRIVATE TOOL"}],
-                    "details":{},"toolCallId":"call","toolName":"test","isError":false,"prunedAt":2000}}),
+                    "details":{},"toolCallId":"call","toolName":"test","isError":false,"prunedAt":2000,
+                    "collapsedAt":2100}}),
             json!({"type":"message","id":"error","parentId":"tool","timestamp":2.5,
                 "message":{"role":"assistant","timestamp":2500,"completedAt":2600,"content":[],
                     "stopReason":"error","errorStatus":429,
@@ -846,6 +851,12 @@ fn current_claude_and_omp_metadata_preserve_complete_turn_evidence() {
             rows[2]["message"]["credentialId"] = json!(42);
             rows[2]["message"]["requestId"] = json!("req_provider_request");
             rows[2]["message"]["errorModelScoped"] = json!(false);
+            rows[2]["message"]["errorInternal"] = json!(false);
+            rows[2]["message"]["longestSilenceMs"] = json!(31000);
+            rows[2]["message"]["providerRetries"] = json!([
+                {"at":1000,"attempt":1,"maxAttempts":3,"status":529,"reason":"PRIVATE OVERLOAD","delayMs":500},
+                {"at":1600,"attempt":2,"delayMs":1000}
+            ]);
             rows[1]["message"]["richText"] =
                 json!(["PRIVATE RICH ", {"type":"secret","id":"PRIVATE_SECRET"}, {"type":"md","data":"PRIVATE MD"}]);
         }
@@ -860,8 +871,17 @@ fn current_claude_and_omp_metadata_preserve_complete_turn_evidence() {
         assert!(!result.to_string().contains("req_provider_request"));
         assert!(!result.to_string().contains("PRIVATE"));
         assert!(!result.to_string().contains("errorModelScoped"));
+        assert!(!result.to_string().contains("providerRetries"));
         if harness == "omp" {
-            for field in ["upstreamModel", "credentialId", "requestId", "errorModelScoped"] {
+            for field in [
+                "upstreamModel",
+                "credentialId",
+                "requestId",
+                "errorModelScoped",
+                "errorInternal",
+                "longestSilenceMs",
+                "providerRetries",
+            ] {
                 let mut malformed = rows.clone();
                 malformed[2]["message"][field] = json!({"attribution": "user"});
                 let rejected = parse(&malformed, harness, 10.0, true);
@@ -874,10 +894,26 @@ fn current_claude_and_omp_metadata_preserve_complete_turn_evidence() {
                 parse(&malformed, harness, 10.0, true)["status"],
                 "unknown_content_schema"
             );
+            let mut malformed = rows.clone();
+            malformed[2]["message"]["providerRetries"] = json!([{"at":1000,"attempt":1,"delayMs":"soon"}]);
+            assert_eq!(
+                parse(&malformed, harness, 10.0, true)["status"],
+                "unknown_content_schema"
+            );
+            let mut malformed = rows.clone();
+            malformed[2]["message"]["providerRetries"][0]["body"] = json!("PRIVATE");
+            assert_eq!(
+                parse(&malformed, harness, 10.0, true)["status"],
+                "unknown_content_schema"
+            );
             for (row, field, value) in [
                 (1, "requestId", json!("req_provider_request")),
                 (1, "errorModelScoped", json!(true)),
                 (2, "richText", json!(["PRIVATE RICH"])),
+                (1, "errorInternal", json!(true)),
+                (1, "longestSilenceMs", json!(31000)),
+                (1, "providerRetries", json!([])),
+                (2, "collapsedAt", json!(3000)),
             ] {
                 let mut misplaced = rows.clone();
                 misplaced[row]["message"][field] = value;
