@@ -220,6 +220,7 @@ fn blocks(content: Option<&Value>, coverage: &mut Coverage) -> Vec<Block> {
                 text: text.into(),
                 tool_name: None,
                 tool_use_id: None,
+                is_error: None,
             });
         }
     }
@@ -451,6 +452,7 @@ fn parse(bytes: &[u8], path: &Path, signature: String, fallback: &str) -> (Vec<T
                                 seq: turns.len() as i64,
                                 ts: record.get("timestamp").and_then(Value::as_str).unwrap_or("").into(),
                                 role: role.into(),
+                                model: None,
                                 blocks: retained,
                                 source_path: path.to_string_lossy().into_owned(),
                                 harness: "omp".into(),

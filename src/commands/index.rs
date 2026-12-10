@@ -2462,6 +2462,7 @@ mod tests {
             text: text.into(),
             tool_name: None,
             tool_use_id: None,
+            is_error: None,
         };
         let turn = |blocks: Vec<traces::Block>| traces::Turn {
             format: traces::FORMAT_VERSION,
@@ -2473,6 +2474,7 @@ mod tests {
             seq: 0,
             ts: String::new(),
             role: "user".into(),
+            model: None,
             blocks,
             source_path: String::new(),
             harness: "claude_code".into(),
