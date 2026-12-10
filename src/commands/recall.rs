@@ -167,20 +167,20 @@ fn parse_day(s: &str) -> Result<NaiveDate> {
 
 /// The days from `since` through `until`, each an optional `YYYY-MM-DD`, both inclusive.
 #[derive(Default)]
-struct DayRange<'a> {
-    since: Option<&'a str>,
-    until: Option<&'a str>,
+pub(crate) struct DayRange<'a> {
+    pub(crate) since: Option<&'a str>,
+    pub(crate) until: Option<&'a str>,
 }
 
 impl DayRange<'_> {
     /// Whether the day `ts` falls on is in the range.
-    fn holds(&self, ts: &str) -> bool {
+    pub(crate) fn holds(&self, ts: &str) -> bool {
         let d = day(ts);
         self.since.is_none_or(|s| d >= s) && self.until.is_none_or(|u| d <= u)
     }
 
     /// The error a bound that is not a date deserves, else nothing.
-    fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         for bound in [self.since, self.until].into_iter().flatten() {
             parse_day(bound)?;
         }
@@ -204,7 +204,7 @@ impl DayRange<'_> {
 
 /// A repo as the one `owner/name` identity it names. A row's `repo` holds nothing else, so any
 /// other value would match no turn, and read as a repo that has none.
-fn parse_repo(s: &str) -> Result<&str> {
+pub(crate) fn parse_repo(s: &str) -> Result<&str> {
     match s.split_once('/') {
         Some((owner, name))
             if !owner.is_empty() && !name.is_empty() && !name.contains('/') && !s.contains(char::is_whitespace) =>
@@ -245,7 +245,7 @@ fn build_where(
 /// The stored `harness` facets a `--harness` value names. `claude` and `claude_code` name each
 /// other: Claude's turns were stored under the second before its integration wrote the first, and
 /// a memory may hold both. Any other value matches as given.
-fn harness_spellings(h: String) -> Vec<String> {
+pub(crate) fn harness_spellings(h: String) -> Vec<String> {
     match h.as_str() {
         "claude" | "claude_code" => vec!["claude_code".to_string(), "claude".to_string()],
         _ => vec![h],
@@ -294,14 +294,20 @@ async fn open_for_read(memory: &Memory) -> Result<ReadOutcome> {
     }
 }
 
-/// A caller that named a memory must never silently read a different one: surfaces the errors
-/// [`open_for_read`] would, and refuses the offline degrade the read verbs apply.
-pub async fn check_readable(memory: &Memory) -> Result<()> {
+/// Open `memory` without degrading offline: a caller that named a memory or exports files must
+/// never silently read a different one.
+pub(crate) async fn open_dataset(memory: &Memory) -> Result<Dataset> {
     match open_for_read(memory).await? {
-        ReadOutcome::Ready(_) => Ok(()),
+        ReadOutcome::Ready(ds) => Ok(ds),
         ReadOutcome::NoIndex => Err(no_index_error()),
         ReadOutcome::Offline => Err(memory.offline_error()),
     }
+}
+
+/// A caller that named a memory must never silently read a different one: surfaces the errors
+/// [`open_for_read`] would, and refuses the offline degrade the read verbs apply.
+pub async fn check_readable(memory: &Memory) -> Result<()> {
+    open_dataset(memory).await.map(|_| ())
 }
 
 /// Open a memory for reading, applying the fallback [`open_for_read`] leaves to the caller: an
@@ -1152,10 +1158,11 @@ pub async fn sessions(target: impl Into<Target>, filter: SessionFilter) -> Resul
 
 /// One memory's sessions, before a listing pools, filters and pages them.
 pub struct SessionPool {
-    ds: Dataset,
+    pub(crate) ds: Dataset,
     note: String,
-    label: String,
-    sessions: Vec<Session>,
+    pub(crate) label: String,
+    pub(crate) source: String,
+    pub(crate) sessions: Vec<Session>,
 }
 
 impl SessionPool {
@@ -1167,11 +1174,34 @@ impl SessionPool {
     /// Open `memory` and fold its rows into sessions.
     pub async fn open(memory: &Memory) -> Result<Self> {
         let read = open_read(memory).await?;
+        let source = if memory.is_default_local() || read.note.is_some() {
+            "local".to_string()
+        } else {
+            memory.label()
+        };
         Ok(Self {
             sessions: scan_sessions(&read.ds).await?,
             note: read.note.unwrap_or_default(),
             label: read.memory_label.unwrap_or_else(|| memory.label()),
+            source,
             ds: read.ds,
+        })
+    }
+
+    /// Open `memory` without degrading offline, and fold its rows into sessions.
+    pub(crate) async fn open_strict(memory: &Memory) -> Result<Self> {
+        let ds = open_dataset(memory).await?;
+        let source = if memory.is_default_local() {
+            "local".to_string()
+        } else {
+            memory.label()
+        };
+        Ok(Self {
+            sessions: scan_sessions(&ds).await?,
+            note: String::new(),
+            label: memory.label(),
+            source,
+            ds,
         })
     }
 }
@@ -1313,6 +1343,7 @@ async fn scan_sessions(ds: &Dataset) -> Result<Vec<Session>> {
         session: Session,
         turns: HashSet<(i64, String)>,
         last_seq: i64,
+        repos: HashMap<String, i64>,
     }
     let by_id: HashMap<String, Fold> = dataset::scan_fold(ds, &cols, None, None, HashMap::new(), |mut by_id, batch| {
         let (sid, ts, wd, turn, harness, repo) = (
@@ -1334,12 +1365,13 @@ async fn scan_sessions(ds: &Dataset) -> Result<Vec<Session>> {
                     last_ts: ts.get(i).to_string(),
                     workdir: wd.get(i).to_string(),
                     harness: harness.get(i).to_string(),
-                    repo: repo.get(i).to_string(),
+                    repo: String::new(),
                     turns: 0,
                     first_prompt: String::new(),
                 },
                 turns: HashSet::new(),
                 last_seq: row_seq,
+                repos: HashMap::new(),
             });
             // Rows arrive in scan order, not time order, so the first one seen isn't the earliest.
             let row_ts = ts.get(i).to_string();
@@ -1352,6 +1384,14 @@ async fn scan_sessions(ds: &Dataset) -> Result<Vec<Session>> {
                 fold.last_seq = row_seq;
                 fold.session.last_ts = row_ts;
             }
+            for name in repo.get(i).split_whitespace() {
+                match fold.repos.get_mut(name) {
+                    Some(first) => *first = (*first).min(row_seq),
+                    None => {
+                        fold.repos.insert(name.to_string(), row_seq);
+                    }
+                }
+            }
             fold.turns.insert((row_seq, turn.get(i).to_string()));
         }
         by_id
@@ -1360,9 +1400,14 @@ async fn scan_sessions(ds: &Dataset) -> Result<Vec<Session>> {
 
     let mut out: Vec<Session> = by_id
         .into_values()
-        .map(|fold| Session {
-            turns: fold.turns.len(),
-            ..fold.session
+        .map(|fold| {
+            let mut repos: Vec<(i64, String)> = fold.repos.into_iter().map(|(name, seq)| (seq, name)).collect();
+            repos.sort();
+            Session {
+                turns: fold.turns.len(),
+                repo: repos.into_iter().map(|(_, name)| name).collect::<Vec<_>>().join(" "),
+                ..fold.session
+            }
         })
         .collect();
     out.sort_by(|a, b| (&a.ts, &a.session_id).cmp(&(&b.ts, &b.session_id)));
@@ -2050,11 +2095,13 @@ mod tests {
             seq,
             ts: "2026-01-01T00:00:00Z".into(),
             role: role.into(),
+            model: None,
             blocks: vec![Block {
                 block_type: "text".into(),
                 text: text.into(),
                 tool_name: None,
                 tool_use_id: None,
+                is_error: None,
             }],
             source_path: String::new(),
             harness: "t".into(),
@@ -2472,6 +2519,47 @@ mod tests {
         .unwrap();
         let err = search.candidates(&memory, &|_| ()).await.err().expect("a refusal");
         assert!(err.to_string().contains("predates the repo facet"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_session_holds_the_repos_of_all_its_turns_the_first_reached_first() {
+        let dir = tempfile::tempdir().unwrap();
+        // Rows are scanned in this order, not in turn order.
+        let repos = [
+            (2, "acme/gadget upstream/gadget"),
+            (3, "acme/widget"),
+            (0, ""),
+            (1, "acme/widget"),
+        ];
+        let turns: Vec<Turn> = repos
+            .iter()
+            .map(|(seq, _)| text_turn("moved", *seq, "user", "A narwhal parses transcripts."))
+            .collect();
+        let mut chunks = chunk::chunks_from_turns(&turns, true);
+        for c in &mut chunks {
+            let (_, repo) = repos.iter().find(|(seq, _)| *seq == c.seq).unwrap();
+            c.repo = repo.to_string();
+        }
+        let vectors = vec![vec![0.0f32; dataset::DIM as usize]; chunks.len()];
+        let batch = dataset::build_batch(dataset::model::ENGLISH, &chunks, Some(&vectors)).unwrap();
+        let reader = RecordBatchIterator::new(vec![Ok(batch)], dataset::schema(dataset::model::ENGLISH));
+        let ds = Dataset::write(reader, dir.path().to_str().unwrap(), None)
+            .await
+            .unwrap();
+
+        let sessions = scan_sessions(&ds).await.unwrap();
+        let [moved] = &sessions[..] else {
+            panic!("one session, got {}", sessions.len())
+        };
+        assert_eq!(moved.repo, "acme/widget acme/gadget upstream/gadget");
+        assert_eq!(moved.origin(), "acme/widget");
+        for repo in ["acme/widget", "acme/gadget", "upstream/gadget"] {
+            let filter = SessionFilter {
+                repo: Some(repo.into()),
+                ..Default::default()
+            };
+            assert!(filter.keeps(moved), "--repo {repo}");
+        }
     }
 
     #[test]

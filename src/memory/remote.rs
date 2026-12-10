@@ -43,7 +43,6 @@ use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
 use arrow_array::{RecordBatch, RecordBatchIterator};
-use arrow_schema::{Schema, SchemaRef};
 use async_trait::async_trait;
 use bytes::Bytes;
 use hf_hub::progress::{Progress, ProgressEvent, ProgressHandler, UploadEvent};
@@ -51,7 +50,7 @@ use hf_hub::repository::{CommitInfo, CommitOperation, RepoTreeEntry};
 use hf_hub::{HFError, HFRepository, RepoTypeDataset};
 use lance::dataset::builder::DatasetBuilder;
 use lance::dataset::transaction::{Operation, Transaction};
-use lance::dataset::{ColumnAlteration, CommitBuilder, Dataset, NewColumnTransform, WriteParams};
+use lance::dataset::{CommitBuilder, Dataset, NewColumnTransform, WriteParams};
 use lance::Error as LanceError;
 use lance_io::object_store::WrappingObjectStore;
 use object_store::list::PaginatedListStore;
@@ -61,6 +60,7 @@ use super::capture_store::{CaptureStore, Captured};
 use super::dataset::{self, IndexBuildEvent};
 use super::fetch_store::{FetchStore, FileFetcher};
 use crate::hub;
+use crate::inference::EmbeddingModel;
 
 /// A staged file's path as the Hub names it: `/` between its components, whatever separates them
 /// on the disk it was staged on.
@@ -116,13 +116,15 @@ pub(crate) async fn append(
     rev: &str,
     message: String,
     batches: Vec<RecordBatch>,
-    schema: SchemaRef,
+    model: EmbeddingModel,
     extra_files: &BTreeMap<String, Bytes>,
 ) -> Result<Appended> {
     let parent = head_oid(repo, rev).await?;
     let (mut ds, wrapper) = open_capturing(dataset_uri, storage_options).await?;
-    same_model(&ds, &schema)?;
+    same_model(&ds, model)?;
 
+    let schema = dataset::schema(model);
+    let batches = dataset::restamped(&schema, batches)?;
     // Counts that miss rows stay as they are: recounting them would read the whole remote.
     let rows = dataset::count_rows(&ds, None).await? as u64;
     let mut languages = dataset::languages(&ds).filter(|languages| languages.rows == rows);
@@ -131,6 +133,7 @@ pub(crate) async fn append(
             languages.add(batch);
         }
     }
+    dataset::ensure_columns(&mut ds, &schema).await?;
     let reader = RecordBatchIterator::new(batches.into_iter().map(Ok), schema);
     ds.append(reader, None)
         .await
@@ -158,15 +161,14 @@ pub(crate) async fn append(
     }
 }
 
-/// Refuse rows embedded with another model than `ds`'s: Lance appends them whatever model their
-/// schema records.
-fn same_model(ds: &Dataset, rows: &Schema) -> Result<()> {
-    let (there, here) = (dataset::embedding_model(ds)?, dataset::stamped_model(rows)?);
+/// Refuse `model` when it differs from `ds`'s embedding model.
+fn same_model(ds: &Dataset, model: EmbeddingModel) -> Result<()> {
+    let there = dataset::embedding_model(ds)?;
     ensure!(
-        here == there,
+        model == there,
         "the remote memory is embedded with {}, and the rows to append with {}: a memory takes one embedding model",
         there.id(),
-        here.id()
+        model.id()
     );
     Ok(())
 }
@@ -179,7 +181,7 @@ pub(crate) async fn first_publish(
     repo: &HFRepository<RepoTypeDataset>,
     prefix: &str,
     batches: Vec<RecordBatch>,
-    schema: SchemaRef,
+    model: EmbeddingModel,
     rev: &str,
     message: String,
     extra_files: &BTreeMap<String, Bytes>,
@@ -194,6 +196,8 @@ pub(crate) async fn first_publish(
     };
     std::fs::create_dir_all(&db_dir)?;
     let table_uri = dataset::table_uri(&db_dir);
+    let schema = dataset::schema(model);
+    let batches = dataset::restamped(&schema, batches)?;
     let mut languages = dataset::Languages::default();
     for batch in &batches {
         languages.add(batch);
@@ -514,33 +518,6 @@ async fn commit_in_parts(
         oid = info.commit_oid;
     }
     Ok(oid)
-}
-
-/// Rename a column on the remote dataset in one head-guarded commit. `alter_columns` is
-/// metadata-only (the captured writes are a new manifest and transaction, no data files), so the
-/// commit is small whatever the memory's size. Returns the new commit oid. A moved head is an
-/// error, not a retry: a rename is an exclusive-writer operation.
-pub async fn rename_column(
-    repo: &HFRepository<RepoTypeDataset>,
-    dataset_uri: &str,
-    storage_options: HashMap<String, String>,
-    rev: &str,
-    message: String,
-    from: &str,
-    to: &str,
-) -> Result<String> {
-    let parent = head_oid(repo, rev).await?;
-    let (mut ds, wrapper) = open_capturing(dataset_uri, storage_options).await?;
-    ds.alter_columns(&[ColumnAlteration::new(from.into()).rename(to.into())])
-        .await
-        .context("renaming the remote column")?;
-    let files = captured_files(&wrapper);
-    ensure!(!files.is_empty(), "the rename produced no files to commit");
-    let (ops, _dir) = write_ops(&files)?;
-    let info = send_commit(repo, ops, Some(parent), rev, message)
-        .await
-        .map_err(|e| anyhow::Error::new(e).context("rename commit failed"))?;
-    Ok(info.commit_oid.unwrap_or_else(|| "?".to_string()))
 }
 
 /// Add a column to the remote dataset via `add_columns`, landing the new column's files in one
@@ -1207,9 +1184,71 @@ mod tests {
         let ds = Dataset::write(rows, "shared-memory://model/chunks.lance", None)
             .await
             .unwrap();
-        assert!(same_model(&ds, &dataset::schema(e5)).is_ok());
-        let err = same_model(&ds, &dataset::schema(bge)).unwrap_err().to_string();
+        assert!(same_model(&ds, e5).is_ok());
+        let err = same_model(&ds, bge).unwrap_err().to_string();
         assert!(err.contains(e5.id()) && err.contains(bge.id()), "{err}");
+    }
+
+    #[tokio::test]
+    async fn captured_append_adds_missing_nullable_columns() {
+        let uri = "shared-memory://upgrade-remote/chunks.lance";
+        let (store, _) = LanceObjectStore::from_uri(uri).await.unwrap();
+        let bge = EmbeddingModel::BgeSmallEn;
+        let turn = |seq: i64, model: Option<&str>, call: Option<&str>, err: Option<bool>| crate::traces::Turn {
+            format: crate::traces::FORMAT_VERSION,
+            session_id: "s".into(),
+            cwd: None,
+            workdir: "w".into(),
+            turn_uuid: format!("t{seq}"),
+            parent_uuid: None,
+            seq,
+            ts: "2026-01-01T00:00:00Z".into(),
+            role: "tool".into(),
+            model: model.map(str::to_string),
+            blocks: vec![crate::traces::Block {
+                block_type: "tool_result".into(),
+                text: format!("output {seq}"),
+                tool_name: Some("bash".into()),
+                tool_use_id: call.map(str::to_string),
+                is_error: err,
+            }],
+            source_path: String::new(),
+            harness: "pi".into(),
+        };
+        let batch_of = |t: crate::traces::Turn| {
+            let c = crate::chunk::chunks_from_turns(&[t], true);
+            let v = vec![vec![0.1f32; dataset::DIM as usize]; c.len()];
+            dataset::build_batch(bge, &c, Some(&v)).unwrap()
+        };
+
+        let first = batch_of(turn(0, None, None, None));
+        let mut base = Dataset::write(RecordBatchIterator::new([Ok(first)], dataset::schema(bge)), uri, None)
+            .await
+            .unwrap();
+        base.drop_columns(&["tool_use_id", "model", "is_error", "cwd"])
+            .await
+            .unwrap();
+        let before = objects(store.inner.as_ref()).await;
+
+        let (mut ds, wrapper) = open_capturing(uri, HashMap::new()).await.unwrap();
+        let schema = dataset::schema(bge);
+        let second = batch_of(turn(1, Some("Qwen/Qwen3.8-27B"), Some("c1"), Some(true)));
+        dataset::ensure_columns(&mut ds, &schema).await.unwrap();
+        ds.append(RecordBatchIterator::new([Ok(second)], schema), None)
+            .await
+            .unwrap();
+        assert_eq!(objects(store.inner.as_ref()).await, before, "all writes captured");
+
+        for (path, body) in captured_files(&wrapper) {
+            store.inner.put(&path.as_str().into(), body.into()).await.unwrap();
+        }
+        let reopened = Dataset::open(uri).await.unwrap();
+        let rows = dataset::chunks(&dataset::scan_rows(&reopened, &[], None, None).await.unwrap());
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].tool_use_id, None);
+        assert_eq!(rows[1].tool_use_id.as_deref(), Some("c1"));
+        assert_eq!(rows[1].model.as_deref(), Some("Qwen/Qwen3.8-27B"));
+        assert_eq!(rows[1].is_error, Some(true));
     }
 
     #[test]

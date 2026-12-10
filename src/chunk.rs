@@ -64,6 +64,11 @@ pub struct Chunk {
     pub harness: String,
     /// The session's source repo(s) as `owner/name`, space-joined; empty when unresolvable.
     pub repo: String,
+    pub tool_use_id: Option<String>,
+    pub model: Option<String>,
+    pub is_error: Option<bool>,
+    /// The turn's `cwd` as given, where `workdir` is its munged facet.
+    pub cwd: Option<String>,
 }
 
 /// A missing tool name renders as the literal "None".
@@ -131,6 +136,22 @@ fn render(block_type: &str, text: &str, tool_name: &Option<String>) -> String {
             format!("[{label}] {text}").trim().to_string()
         }
         _ => text.to_string(),
+    }
+}
+
+/// Strip the `[tool_use …]` or `[tool_result …]` label [`render`] added.
+pub fn unrender<'a>(block_type: &str, rendered: &'a str, tool_name: Option<&str>) -> &'a str {
+    let label = match block_type {
+        "tool_use" => format!("[tool_use {}]", tool_name.unwrap_or("None")),
+        "tool_result" => match tool_name {
+            Some(n) => format!("[tool_result {n}]"),
+            None => "[tool_result]".to_string(),
+        },
+        _ => return rendered,
+    };
+    match rendered.strip_prefix(&label) {
+        Some(rest) => rest.strip_prefix(' ').unwrap_or(rest),
+        None => rendered,
     }
 }
 
@@ -304,6 +325,10 @@ pub fn chunks_from_turns(turns: &[Turn], include_thinking: bool) -> Vec<Chunk> {
                     split_idx: si as i64,
                     harness: turn.harness.clone(),
                     repo: String::new(),
+                    tool_use_id: block.tool_use_id.clone(),
+                    model: turn.model.clone(),
+                    is_error: block.is_error,
+                    cwd: turn.cwd.clone(),
                 });
             }
         }
@@ -343,6 +368,7 @@ mod tests {
             text: text.into(),
             tool_name: tool_name.map(str::to_string),
             tool_use_id: None,
+            is_error: None,
         }
     }
 
@@ -357,6 +383,7 @@ mod tests {
             seq: 7,
             ts: "2026-01-01T00:00:00Z".into(),
             role: "assistant".into(),
+            model: None,
             blocks,
             source_path: "/x.jsonl".into(),
             harness: "claude_code".into(),
@@ -376,6 +403,25 @@ mod tests {
         );
         assert_eq!(render("tool_result", "out", &None), "[tool_result] out");
         assert_eq!(render("text", "hello", &None), "hello");
+    }
+
+    #[test]
+    fn unrender_inverts_render() {
+        for (block_type, text, tool_name) in [
+            ("text", "hello", None),
+            ("thinking", "check target triple", None),
+            ("tool_use", r#"{"a":1}"#, Some("Bash")),
+            ("tool_use", "{}", None),
+            ("tool_use", "", Some("Bash")),
+            ("tool_result", "out", Some("Read")),
+            ("tool_result", "    1\tindented line", Some("Read")),
+            ("tool_result", "out", None),
+            ("tool_result", "", None),
+        ] {
+            let opt_name = tool_name.map(str::to_string);
+            let rendered = render(block_type, text, &opt_name);
+            assert_eq!(unrender(block_type, &rendered, tool_name), text);
+        }
     }
 
     #[test]
@@ -493,6 +539,27 @@ mod tests {
             assert_eq!(a.id, b.id);
             assert_eq!(a.split_idx, b.split_idx);
             assert_eq!(a.text, b.text);
+        }
+    }
+
+    #[test]
+    fn chunking_and_resplit_preserve_block_metadata() {
+        let long: String = (0..600).map(|i| format!("word{i} ")).collect();
+        let mut blk = block("tool_result", &long, Some("bash"));
+        blk.tool_use_id = Some("call_9".into());
+        blk.is_error = Some(true);
+        let mut t = turn(vec![blk]);
+        t.model = Some("Qwen/Qwen3.8-27B".into());
+        t.cwd = Some("/home/me/llama.cpp".into());
+        let fresh = chunks_from_turns(std::slice::from_ref(&t), true);
+        let rendered = render("tool_result", &long, &Some("bash".into()));
+        let re = resplit(&fresh[0], &rendered, Some("bash".into()));
+        assert!(re.len() > 1);
+        for c in fresh.iter().chain(&re) {
+            assert_eq!(c.tool_use_id.as_deref(), Some("call_9"));
+            assert_eq!(c.model.as_deref(), Some("Qwen/Qwen3.8-27B"));
+            assert_eq!(c.is_error, Some(true));
+            assert_eq!(c.cwd.as_deref(), Some("/home/me/llama.cpp"));
         }
     }
 
