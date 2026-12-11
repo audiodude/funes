@@ -117,6 +117,9 @@ remote on its own, once 500 rows sit unindexed there. To compact a large remote,
 with `hf download <org>/<repo> --repo-type dataset`: as long as nothing is pushed in between, the
 compaction then reads its files from that cache instead of fetching them one at a time.
 
+After an upgrade, a compaction may rebuild the text search index to align it with the current
+stop words list. The rebuild embeds nothing.
+
 ## Sessions not in English
 
 funes embeds with `BAAI/bge-small-en-v1.5`, an English model. For sessions in another language,
