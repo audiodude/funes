@@ -730,7 +730,7 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
         if !truth(&context.session) {
             return Err("missing_session_header");
         }
-        if !allowed_keys(row, "type id parentId timestamp runtime advisor agent cacheRetention compactionThreshold hiddenSkills isolated mcpServers memory modelRole mountedTools outputSchema outputSchemaMode parentToolCallId perCallModel perCallModelIdentity perCallThinkingLevel readOnly readSummarize resolvedModel restrictToolNames retryFallback skills spawns systemPrompt task taskEffortCeiling tools workPoolYieldItems")
+        if !allowed_keys(row, "type id parentId timestamp runtime advisor agent cacheRetention compactionThreshold context hiddenSkills isolated mcpServers memory modelRole mountedTools outputSchema outputSchemaMode parentToolCallId perCallModel perCallModelIdentity perCallThinkingLevel readOnly readSummarize resolvedModel restrictToolNames retryFallback skills spawns systemPrompt task taskEffortCeiling tools workPoolYieldItems")
             || !row["id"].is_string()
             || row.get("parentId").is_none()
             || !(row["parentId"].is_null() || row["parentId"].is_string())
@@ -756,6 +756,9 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
             || row
                 .get("cacheRetention")
                 .is_some_and(|retention| !one_of(retention, "auto short long none"))
+            // OMP 19.5.1 records the spawning call's shared context, which only the child's system
+            // prompt carries: framing like `task`, never evidence.
+            || row.get("context").is_some_and(|context| !context.is_string())
         {
             return Err(SCHEMA);
         }
@@ -822,7 +825,7 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
     let allowed = match message["role"].as_str() {
         Some("bashExecution") => "role command output exitCode cancelled truncated timestamp excludeFromContext",
         Some("fileMention") => "role files timestamp",
-        _ => "api attribution collapsedAt completedAt content contextSnapshot credentialId details duration errorId errorInternal errorMessage errorModelScoped errorStatus inputTransformations isError liveSteered longestSilenceMs model parentIrc provider providerPayload providerRetries prunedAt requestControls requestId responseId retryRecovery richText role steering stopDetails stopReason timestamp toolCallId toolName ttft upstreamModel usage useless",
+        _ => "api attribution collapsedAt collapsedStub completedAt content contextSnapshot credentialId details duration errorId errorInternal errorMessage errorModelScoped errorStatus inputTransformations isError liveSteered longestSilenceMs model parentIrc provider providerPayload providerRetries prunedAt refusalTimeline requestControls requestId responseId retryRecovery richText role steering stopDetails stopReason timestamp toolCallId toolName ttft upstreamModel usage useless",
     };
     if !allowed_keys(message, allowed) {
         return Err(SCHEMA);
@@ -867,6 +870,26 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
         || message
             .get("collapsedAt")
             .is_some_and(|v| message["role"] != "toolResult" || !v.is_number())
+        // OMP 19.5.1 marks the stub a collapsed tool exchange leaves behind, and (with refusal dumps
+        // enabled) keeps payload-free stream observations of a refused reply: support metadata, never
+        // evidence.
+        || message
+            .get("collapsedStub")
+            .is_some_and(|v| message["role"] != "toolResult" || !v.is_boolean())
+        || message.get("refusalTimeline").is_some_and(|timeline| {
+            message["role"] != "assistant"
+                || !allowed_keys(timeline, "source clock startedAt events")
+                || !one_of(&timeline["source"], "sse sdk")
+                || !one_of(&timeline["clock"], "fetch client")
+                || !timeline["startedAt"].is_number()
+                || !timeline["events"].as_array().is_some_and(|events| {
+                    events.iter().all(|event| {
+                        allowed_keys(event, "elapsedMs event index blockType deltaType chars toolName toolId messageId stopReason category inputTokens cacheReadTokens cacheWriteTokens outputTokens reasoningTokens replayed incomplete")
+                            && event["elapsedMs"].is_number()
+                            && event["event"].is_string()
+                    })
+                })
+        })
     {
         return Err(SCHEMA);
     }
