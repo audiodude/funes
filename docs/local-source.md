@@ -1208,3 +1208,40 @@ previous build still read the evolved copy.
 `scripts/test-install.sh` passes under `/bin/sh`. `HF_FUNES_TEST_TOKEN` stays
 empty. No `funes update`, `funes push`, release artifact, Hugging Face upload,
 or memory publication is part of this refresh. AI-assisted by Claude.
+
+### December 11, 2026 OMP 19.5.1 stable consumer refresh
+
+Builds on `update-stable19411` (`01b89d6`) and merges 9 upstream
+`huggingface/funes` commits through `eb580f8` (lance 15.0.0, recall probing
+every vector index partition, keeping a re-logged turn's copies apart when
+rebuilding blocks, English and multilingual text-index stop words pinned to
+NLTK's and lance 13's lists, and no `protoc` build dependency). The only
+conflict was `Cargo.lock`, resolved to upstream's lock; `cargo update` then
+moves 308 lock entries within semver (rmcp 3.13.0, tokio 1.54.1, hyper
+1.13.1, ort 2.0.0-rc.13 and others). The first write with this build
+rebuilds an existing memory's text index to align its stop words.
+
+OMP 19.5.1 records fields the reader rejected as `unknown_content_schema`:
+child `session_init` `context` (the spawning task call's shared context, a
+string carried only by the child's system prompt); tool-result
+`collapsedStub` (a boolean on the stub a collapsed tool exchange leaves
+behind); and, with refusal dumps enabled, assistant `refusalTimeline` (a
+payload-free object of `source` `sse`/`sdk`, `clock` `fetch`/`client`,
+numeric `startedAt` and `events` with numeric `elapsedMs`, string `event`
+and known counter fields). Each is accepted only on its own role with its
+shape checked, and none is exposed. A real 19.5.1 subagent transcript was
+`unknown_content_schema` under the previous build (`8444d01b`) and `complete`
+under this one. On one copied inventory snapshot of 1,432 OMP sources both
+builds report identical per-source outcomes (1,258 complete, 90
+`incomplete_turn`, 32 `unknown_content_schema`, 45 `missing_session_header`,
+6 `incomplete_write`, 1 `oversized_source`). A copy of the live semantic
+memory (20,650 chunks, 1,315 sessions) was recalled, appended with 19.5.1
+transcripts and compacted by this build, and the previous build still read
+and recalled from the result.
+
+`cargo fmt --check` and both clippy configurations pass, and `cargo test
+--profile ci --no-fail-fast` passes all 481 tests across 47 suites, with the
+`/tmp`-extracted, signature-checked Arch Expect 5.45.4-5.
+`scripts/test-install.sh` passes under `/bin/sh`. `HF_FUNES_TEST_TOKEN` stays
+empty. No `funes update`, `funes push`, release artifact, Hugging Face upload,
+or memory publication is part of this refresh. AI-assisted by Claude.
