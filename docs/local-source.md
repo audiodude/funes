@@ -1245,3 +1245,36 @@ and recalled from the result.
 `scripts/test-install.sh` passes under `/bin/sh`. `HF_FUNES_TEST_TOKEN` stays
 empty. No `funes update`, `funes push`, release artifact, Hugging Face upload,
 or memory publication is part of this refresh. AI-assisted by Claude.
+
+### December 13, 2026 OMP 19.6.0 stable consumer refresh
+
+Builds on `update-stable1951` (`38ff029`); upstream `huggingface/funes` main
+(`eb580f8`) has no new commits. `cargo update` moves 7 lock entries within
+semver (aws-lc-rs 1.20.0, aws-lc-sys 0.48.0, indexmap 2.15.0, openssl-macros
+0.1.2, socket2 0.6.7, tokio 1.54.2; `fs_extra` dropped).
+
+OMP 19.6.0 lets user content carry `audio` blocks (string `data`, usually a
+blob reference, string `mimeType`, optional `format` `{type, sampleRate}`,
+numeric `durationSeconds`, string `sourcePath`) and client-backed `video`
+references (string `videoId`, `sourcePath` and `mimeType`, optional image
+`preview` and numeric/boolean `metadata`). The local source rejected both as
+`unknown_content_schema` and the semantic reader marked the source
+incomplete. Both are now accepted on user content only, shape-checked in the
+local source, and never exposed. Compaction entries gain an `idle` cause,
+which the reader already treats as a boundary without inspecting it. A real
+OMP 19.6.0 transcript with audio, video and an idle compaction is
+`unknown_content_schema` under the previous build (`84c80f4e`) and
+`complete` under this one. On one copied inventory snapshot of 1,446 OMP
+sources both builds report identical per-source outcomes (1,268 complete, 90
+`incomplete_turn`, 49 `missing_session_header`, 32 `unknown_content_schema`,
+6 `incomplete_write`, 1 `oversized_source`). A copy of the live semantic
+memory (20,777 chunks, 1,325 sessions) was recalled and appended with 19.6.0
+transcripts by this build (receipt complete, no issues), and the previous
+build still recalled from the result.
+
+`cargo fmt --check` and both clippy configurations pass, and `cargo test
+--profile ci --no-fail-fast` passes all 484 tests across 47 suites, with the
+`/tmp`-extracted, signature-checked Arch Expect 5.45.4-5.
+`scripts/test-install.sh` passes under `/bin/sh`. `HF_FUNES_TEST_TOKEN` stays
+empty. No `funes update`, `funes push`, release artifact, Hugging Face upload,
+or memory publication is part of this refresh. AI-assisted by Claude.
