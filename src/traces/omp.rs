@@ -235,7 +235,14 @@ fn blocks(content: Option<&Value>, coverage: &mut Coverage) -> Vec<Block> {
                         None => coverage.issue("unsupported message text representation"),
                     },
                     Some(
-                        "thinking" | "redactedThinking" | "fallback" | "anthropicServerTool" | "toolCall" | "image",
+                        "thinking"
+                        | "redactedThinking"
+                        | "fallback"
+                        | "anthropicServerTool"
+                        | "toolCall"
+                        | "image"
+                        | "audio"
+                        | "video",
                     ) => {}
                     _ => coverage.issue("unsupported message content part"),
                 }
@@ -690,6 +697,25 @@ mod tests {
         assert!(encoded.contains("reset_boundary"));
         let (renamed, _, _) = parse(&bytes, Path::new("/elsewhere/renamed.jsonl"), "sig".into(), "fallback");
         assert_eq!(renamed[0].session_id, turns[0].session_id);
+    }
+
+    #[test]
+    fn user_audio_and_video_parts_are_media_not_text() {
+        // OMP 19.6.0 user content: audio input with externalized bytes, a client video reference.
+        let bytes = fixture(vec![
+            json!({"type":"session","version":3,"id":"s","cwd":"/tmp"}),
+            json!({"type":"message","id":"u","parentId":null,"message":{"role":"user","content":[
+                {"type":"text","text":"retained user"},
+                {"type":"audio","data":"blob:sha256:secret","mimeType":"audio/mpeg","durationSeconds":3},
+                {"type":"video","videoId":"vid_1","sourcePath":"local://secret.mp4","mimeType":"video/mp4",
+                    "preview":{"type":"image","data":"blob:sha256:secret","mimeType":"image/png"}}
+            ]}}),
+        ]);
+        let (turns, c, _) = parse(&bytes, Path::new("/nonexistent/s.jsonl"), "sig".into(), "");
+        assert!(c.complete, "{:?}", c.issues);
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].blocks.len(), 1);
+        assert_eq!(turns[0].blocks[0].text, "retained user");
     }
 
     #[test]

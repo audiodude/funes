@@ -952,7 +952,16 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
     if !(message["content"].is_array() || message["role"] == "user" && message["content"].is_string()) {
         return Err(SCHEMA);
     }
-    let text = text_blocks(&message["content"], "text", "thinking toolCall image")?;
+    // OMP 19.6.0 lets user content carry audio input (bytes externalized to the blob store) and
+    // client-backed video references with a contact-sheet preview: media, never evidence.
+    if message["role"] == "user"
+        && message["content"]
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().any(|block| !media(block)))
+    {
+        return Err(SCHEMA);
+    }
+    let text = text_blocks(&message["content"], "text", omp_excluded(message))?;
     if message["role"] == "user" {
         if message["attribution"] == "user" {
             event.role = Role::User;
@@ -972,6 +981,50 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
         }
     }
     Ok(event)
+}
+
+/// Non-text OMP content blocks; only user content may carry (shape-checked) media.
+fn omp_excluded(message: &Value) -> &'static str {
+    if message["role"] == "user" {
+        "thinking toolCall image audio video"
+    } else {
+        "thinking toolCall image"
+    }
+}
+
+/// Shape of an OMP user `audio` or `video` block; any other block type passes through to text extraction.
+fn media(block: &Value) -> bool {
+    let optional = |key: &str, check: fn(&Value) -> bool| block.get(key).is_none_or(check);
+    match block["type"].as_str() {
+        Some("audio") => {
+            allowed_keys(block, "type data mimeType format durationSeconds sourcePath")
+                && block["data"].is_string()
+                && block["mimeType"].is_string()
+                && optional("format", |format| {
+                    allowed_keys(format, "type sampleRate")
+                        && format["type"].is_string()
+                        && format.get("sampleRate").is_none_or(Value::is_number)
+                })
+                && optional("durationSeconds", Value::is_number)
+                && optional("sourcePath", Value::is_string)
+        }
+        Some("video") => {
+            allowed_keys(block, "type videoId sourcePath mimeType preview metadata")
+                && block["videoId"].is_string()
+                && block["sourcePath"].is_string()
+                && block["mimeType"].is_string()
+                && optional("preview", |preview| preview["type"] == "image")
+                && optional("metadata", |metadata| {
+                    allowed_keys(metadata, "durationSeconds width height sourceFps hasAudio")
+                        && metadata
+                            .as_object()
+                            .unwrap()
+                            .values()
+                            .all(|v| v.is_number() || v.is_boolean())
+                })
+        }
+        _ => true,
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1196,7 +1249,7 @@ fn reread_text(stream: &mut BufReader<File>, reference: &Reference, harness: &st
             "input_text output_text",
             "input_image image",
         ),
-        _ => text_blocks(&row["message"]["content"], "text", "thinking toolCall image"),
+        _ => text_blocks(&row["message"]["content"], "text", omp_excluded(&row["message"])),
     }
     .map_err(str::to_owned)?;
     if text.len() != reference.bytes {

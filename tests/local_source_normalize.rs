@@ -1080,6 +1080,70 @@ fn omp_live_steering_rejects_malformed_values_and_non_user_carriers() {
     }
 }
 
+fn omp_media() -> [Value; 2] {
+    [
+        json!({"type":"audio","data":"blob:sha256:PRIVATE","mimeType":"audio/pcm",
+            "format":{"type":"pcm16","sampleRate":24000},"durationSeconds":2.5,"sourcePath":"/PRIVATE.wav"}),
+        json!({"type":"video","videoId":"vid_1","sourcePath":"local://PRIVATE.mp4","mimeType":"video/mp4",
+            "preview":{"type":"image","data":"blob:sha256:PRIVATE","mimeType":"image/png"},
+            "metadata":{"durationSeconds":4,"width":640,"height":360,"sourceFps":30,"hasAudio":true}}),
+    ]
+}
+
+#[test]
+fn omp_user_audio_and_video_are_media_without_exposing_them() {
+    // OMP 19.6.0 user content carries audio input and client-backed video references.
+    let mut rows = conversation("omp");
+    for block in omp_media() {
+        rows[1]["message"]["content"].as_array_mut().unwrap().push(block);
+    }
+    let result = parse(&rows, "omp", 10.0, true);
+    assert_eq!(result["status"], "complete");
+    assert_eq!(result["turns"][0]["items"][0]["text"], "Question");
+    assert_eq!(result["turns"][0]["items"][1]["text"], "Answer");
+    assert!(!result.to_string().contains("PRIVATE"));
+}
+
+#[test]
+fn omp_user_media_rejects_malformed_shapes_and_assistant_carriers() {
+    let [audio, video] = omp_media();
+    let mut malformed = Vec::new();
+    for (key, value) in [
+        ("data", json!(null)),
+        ("mimeType", json!(1)),
+        ("format", json!({"type":"pcm16","rate":1})),
+        ("durationSeconds", json!("2s")),
+        ("payload", json!("PRIVATE")),
+    ] {
+        let mut block = audio.clone();
+        block[key] = value;
+        malformed.push(block);
+    }
+    for (key, value) in [
+        ("videoId", json!(null)),
+        ("sourcePath", json!(1)),
+        ("preview", json!({"type":"text","text":"PRIVATE"})),
+        ("metadata", json!({"codec":"h264"})),
+        ("metadata", json!({"width":"640"})),
+    ] {
+        let mut block = video.clone();
+        block[key] = value;
+        malformed.push(block);
+    }
+    for block in malformed {
+        let mut rows = conversation("omp");
+        rows[1]["message"]["content"].as_array_mut().unwrap().push(block);
+        let result = parse(&rows, "omp", 10.0, true);
+        assert_eq!(result["status"], "unknown_content_schema");
+        assert_eq!(result["turns"], json!([]));
+    }
+    for block in [audio, video] {
+        let mut rows = conversation("omp");
+        rows[2]["message"]["content"].as_array_mut().unwrap().push(block);
+        assert_eq!(parse(&rows, "omp", 10.0, true)["status"], "unknown_content_schema");
+    }
+}
+
 fn parent_irc_steer(id: &str, parent: Value, irc: Value) -> Value {
     json!({"type":"message","id":id,"parentId":parent,"message":{"role":"user","attribution":"agent","steering":true,"timestamp":5000,"content":"PARENT ENVELOPE","parentIrc":irc}})
 }
