@@ -17,7 +17,8 @@ permissions: {}
 jobs:
   integrations:
     name: Integration bundles (latest main)
-    runs-on: ubuntu-latest
+    runs-on:
+      group: aws-general-8-plus
     timeout-minutes: 45
     permissions:
       contents: read
@@ -27,6 +28,9 @@ jobs:
         id: [agy, claude, codex, hermes, pi]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install rustup
+        run: sh scripts/install-rustup.sh
 
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update

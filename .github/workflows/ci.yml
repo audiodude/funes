@@ -34,14 +34,24 @@ jobs:
     permissions:
       contents: read
     name: Lint & Unit Tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
-    strategy:
+    strategy: &platforms
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+        include:
+          - os: linux
+            runner: { group: aws-general-8-plus }
+          - os: macos-15
+            runner: macos-15
+          - os: windows-latest
+            runner: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install rustup
+        if: runner.os == 'Linux'
+        run: sh scripts/install-rustup.sh
 
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
@@ -80,6 +90,10 @@ jobs:
       - name: Clippy (onnx backend)
         if: runner.os == 'Linux'
         run: cargo clippy --all-targets --profile ci --no-default-features --features onnx -- -D warnings
+
+      - name: Install python3-venv for model downloads
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y python3-venv
 
       # trufflehog for the secret-scan unit tests, pinned to the version used locally. sudo, so
       # the install dir is writable on both Unix runners.
@@ -146,15 +160,11 @@ jobs:
   # Windows has. No toolchain here — the script is all this job needs.
   installer-test:
     name: Installer (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        # macos-15 is the runner release.yml builds the darwin asset on.
-        os: [ubuntu-latest, macos-15, windows-latest]
+    strategy: *platforms
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -173,12 +183,9 @@ jobs:
     permissions:
       contents: read
     name: Integration Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+    strategy: *platforms
     env:
       # The push round-trip test awaits one large combined future (embed + Xet upload + lance);
       # it overflows the default ~2 MB test-thread stack under the CI toolchain. Give it headroom.
@@ -187,6 +194,10 @@ jobs:
       DO_NOT_TRACK: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install rustup
+        if: runner.os == 'Linux'
+        run: sh scripts/install-rustup.sh
 
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
@@ -200,9 +211,9 @@ jobs:
 
       # expect drives `funes add` at a pty, so the tests can answer the prompts that are only
       # asked at a terminal. macOS ships it; Windows has neither, and those tests are Unix's.
-      - name: Install expect
+      - name: Install expect and python3-venv
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y expect
+        run: sudo apt-get update && sudo apt-get install -y expect python3-venv
 
       # What the Windows runner needs said before anything is built. hf-hub finds its cache from
       # $HOME, which the runner's PowerShell does not set: name it, where the weights below are
@@ -282,7 +293,8 @@ jobs:
       contents: read
     name: ONNX Variant (merge only)
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on:
+      group: aws-general-8-plus
     needs: lint-test
     timeout-minutes: 45
     env:
@@ -290,6 +302,9 @@ jobs:
       DO_NOT_TRACK: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install rustup
+        run: sh scripts/install-rustup.sh
 
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
