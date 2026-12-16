@@ -1280,6 +1280,89 @@ fn omp_request_controls_reject_unknown_shapes_and_non_assistant_carriers() {
 }
 
 #[test]
+fn omp_model_presets_and_service_tiers_preserve_lineage_and_time_without_exposing_settings() {
+    for entry in [
+        json!({"type":"model_preset","id":"setting","parentId":"u","timestamp":2,"preset":"PRIVATE",
+            "roles":{"default":"PRIVATE/model","smol":null},"defaultThinkingLevel":"xhigh"}),
+        json!({"type":"model_preset","id":"setting","parentId":"u","timestamp":2,"preset":null}),
+        json!({"type":"service_tier_change","id":"setting","parentId":"u","timestamp":2,
+            "serviceTier":{"openai":"PRIVATE"}}),
+    ] {
+        let mut rows = conversation("omp");
+        rows.insert(2, entry);
+        rows[3]["parentId"] = json!("setting");
+        let result = parse(&rows, "omp", 10.0, true);
+        assert_eq!(result["status"], "complete", "{result}");
+        assert_eq!(result["turns"][0]["message_ids"], json!(["u", "a"]));
+        assert_eq!(result["turns"][0]["boundaries"][1]["time"].as_f64(), Some(2.0));
+        assert!(!result.to_string().contains("PRIVATE"));
+    }
+}
+
+#[test]
+fn omp_model_presets_reject_unknown_or_malformed_settings() {
+    for (field, value) in [
+        ("preset", json!(1)),
+        ("roles", json!(["PRIVATE"])),
+        ("roles", json!({"default": 1})),
+        ("defaultThinkingLevel", json!(3)),
+        ("parentId", json!(1)),
+        ("id", Value::Null),
+        ("extra", json!(true)),
+    ] {
+        let mut rows = conversation("omp");
+        rows.insert(
+            2,
+            json!({"type":"model_preset","id":"setting","parentId":"u","timestamp":2,"preset":"fast"}),
+        );
+        rows[3]["parentId"] = json!("setting");
+        rows[2][field] = value;
+        let result = parse(&rows, "omp", 10.0, true);
+        assert_eq!(result["status"], "unknown_content_schema", "{field}");
+        assert_eq!(result["turns"], json!([]));
+    }
+}
+
+#[test]
+fn omp_responses_tool_controls_preserve_evidence_without_exposing_provider_bookkeeping() {
+    let mut rows = conversation("omp");
+    rows[2]["message"]["responsesToolControls"] =
+        json!({"messageIndex": 1, "declared": ["PRIVATE"], "added": ["PRIVATE"]});
+    let result = parse(&rows, "omp", 10.0, true);
+    assert_eq!(result["status"], "complete");
+    assert_eq!(result["turns"][0]["items"][0]["text"], "Question");
+    assert_eq!(result["turns"][0]["items"][1]["text"], "Answer");
+    assert!(!result.to_string().contains("PRIVATE"));
+    assert!(!result.to_string().contains("responsesToolControls"));
+}
+
+#[test]
+fn omp_responses_tool_controls_reject_unknown_shapes_and_non_assistant_carriers() {
+    for controls in [
+        Value::Null,
+        json!({}),
+        json!({"messageIndex": -1, "declared": [], "added": []}),
+        json!({"messageIndex": 1, "declared": []}),
+        json!({"messageIndex": 1, "declared": [42], "added": []}),
+        json!({"messageIndex": 1, "declared": [], "added": [], "attribution": "user"}),
+    ] {
+        let mut rows = conversation("omp");
+        rows[2]["message"]["responsesToolControls"] = controls;
+        let result = parse(&rows, "omp", 10.0, true);
+        assert_eq!(result["status"], "unknown_content_schema");
+        assert_eq!(result["turns"], json!([]));
+    }
+    for role in ["user", "toolResult"] {
+        let mut rows = conversation("omp");
+        rows[1]["message"]["role"] = json!(role);
+        rows[1]["message"]["responsesToolControls"] = json!({"messageIndex": 1, "declared": [], "added": []});
+        let result = parse(&rows, "omp", 10.0, true);
+        assert_eq!(result["status"], "unknown_content_schema");
+        assert_eq!(result["turns"], json!([]));
+    }
+}
+
+#[test]
 fn codex_image_view_and_client_tool_metadata_are_not_evidence() {
     let mut rows = conversation("codex");
     let mut output = codex(

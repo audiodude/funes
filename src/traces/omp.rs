@@ -477,6 +477,8 @@ fn parse(bytes: &[u8], path: &Path, signature: String, fallback: &str) -> (Vec<T
             | "model_change"
             | "thinking_level_change"
             | "service_tier_change"
+            | "sampling_change"
+            | "model_preset"
             | "custom"
             | "label"
             | "title_change"
@@ -849,6 +851,25 @@ mod tests {
         let provenance = provenance.unwrap();
         assert_eq!(provenance.entries[1].parent_id.as_deref(), Some("mode"));
         assert!(!serde_json::to_string(&provenance).unwrap().contains("excluded"));
+    }
+
+    #[test]
+    fn settings_controls_keep_graph_without_indexing_payloads() {
+        // OMP 19.4.4 journals sampling overrides and OMP 19.7.0 the session's model preset.
+        let bytes = fixture(vec![
+            json!({"type":"session","version":3,"id":"s","cwd":"/tmp"}),
+            json!({"type":"sampling_change","id":"sampling","parentId":null,"sampling":{"temperature":0.123}}),
+            json!({"type":"model_preset","id":"preset","parentId":"sampling","preset":"excluded","roles":{"default":"excluded/model"}}),
+            json!({"type":"service_tier_change","id":"tier","parentId":"preset","serviceTier":null}),
+            json!({"type":"message","id":"m","parentId":"tier","message":{"role":"user","content":"retained"}}),
+        ]);
+        let (turns, coverage, provenance) = parse(&bytes, Path::new("/nonexistent/s.jsonl"), "sig".into(), "");
+        assert!(coverage.complete, "{:?}", coverage.issues);
+        assert_eq!(turns.iter().map(|t| t.turn_uuid.as_str()).collect::<Vec<_>>(), ["m"]);
+        assert_eq!(turns[0].parent_uuid.as_deref(), Some("tier"));
+        assert!(!serde_json::to_string(&provenance.unwrap())
+            .unwrap()
+            .contains("excluded"));
     }
 
     #[test]

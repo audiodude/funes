@@ -798,11 +798,32 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
         }
         return Ok(event);
     }
+    if kind == "model_preset" {
+        // OMP 19.7.0 journals the session's model preset (`preset: null` once it leaves it) and its
+        // unsaved role and thinking-level edits: settings metadata, retain lineage/time, never expose.
+        if !allowed_keys(
+            row,
+            "type id parentId timestamp runtime preset roles defaultThinkingLevel",
+        ) || !row["id"].is_string()
+            || row.get("parentId").is_none()
+            || !(row["parentId"].is_null() || row["parentId"].is_string())
+            || !(row["preset"].is_null() || row["preset"].is_string())
+            || row.get("roles").is_some_and(|roles| {
+                !roles
+                    .as_object()
+                    .is_some_and(|roles| roles.values().all(|model| model.is_null() || model.is_string()))
+            })
+            || row.get("defaultThinkingLevel").is_some_and(|level| !level.is_string())
+        {
+            return Err(SCHEMA);
+        }
+        return Ok(event);
+    }
     if one_of(kind, "reset_boundary compaction branch_summary") {
         event.role = Role::Reset;
         return Ok(event);
     }
-    if one_of(kind, "title title_change model_change model_usage thinking_level_change custom custom_message credential_pin label session_info ttsr_injection") { return Ok(event); }
+    if one_of(kind, "title title_change model_change model_usage thinking_level_change service_tier_change custom custom_message credential_pin label session_info ttsr_injection") { return Ok(event); }
     if kind != "message" || ["id", "parentId", "message"].iter().any(|key| row.get(key).is_none()) {
         return Err(SCHEMA);
     }
@@ -825,7 +846,7 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
     let allowed = match message["role"].as_str() {
         Some("bashExecution") => "role command output exitCode cancelled truncated timestamp excludeFromContext",
         Some("fileMention") => "role files timestamp",
-        _ => "api attribution collapsedAt collapsedStub completedAt content contextSnapshot credentialId details duration errorId errorInternal errorMessage errorModelScoped errorStatus inputTransformations isError liveSteered longestSilenceMs model parentIrc provider providerPayload providerRetries prunedAt refusalTimeline requestControls requestId responseId retryRecovery richText role steering stopDetails stopReason timestamp toolCallId toolName ttft upstreamModel usage useless",
+        _ => "api attribution collapsedAt collapsedStub completedAt content contextSnapshot credentialId details duration errorId errorInternal errorMessage errorModelScoped errorStatus inputTransformations isError liveSteered longestSilenceMs model parentIrc provider providerPayload providerRetries prunedAt refusalTimeline requestControls requestId responseId responsesToolControls retryRecovery richText role steering stopDetails stopReason timestamp toolCallId toolName ttft upstreamModel usage useless",
     };
     if !allowed_keys(message, allowed) {
         return Err(SCHEMA);
@@ -941,6 +962,21 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
             {
                 return Err(SCHEMA);
             }
+        }
+    }
+    // OMP 19.7.0 records the tool declaration an OpenAI Responses request kept stable, so later
+    // requests replay the same prefix: assistant-only provider bookkeeping, never evidence.
+    if let Some(controls) = message.get("responsesToolControls") {
+        if message["role"] != "assistant"
+            || !allowed_keys(controls, "messageIndex declared added")
+            || controls["messageIndex"].as_u64().is_none()
+            || ["declared", "added"].iter().any(|key| {
+                !controls[key]
+                    .as_array()
+                    .is_some_and(|names| names.iter().all(Value::is_string))
+            })
+        {
+            return Err(SCHEMA);
         }
     }
     if one_of(
