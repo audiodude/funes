@@ -1278,3 +1278,43 @@ build still recalled from the result.
 `scripts/test-install.sh` passes under `/bin/sh`. `HF_FUNES_TEST_TOKEN` stays
 empty. No `funes update`, `funes push`, release artifact, Hugging Face upload,
 or memory publication is part of this refresh. AI-assisted by Claude.
+
+### December 15, 2026 OMP 19.7.0 stable consumer refresh
+
+Builds on `update-stable1960` (`04701e9`) and merges upstream
+`huggingface/funes` main (`1dd6734`: three CI-only commits for the AWS
+runners). `cargo update` moves 18 lock entries within semver (rmcp 3.15.0,
+tracing 0.1.45, tracing-subscriber 0.3.24, zlib-rs 0.6.10 among them;
+`combine` and the `windows-*` 0.100 crates dropped).
+
+OMP 19.7.0 journals the session's model preset as a `model_preset` entry
+(`preset` string or null, optional `roles` map of string-or-null models,
+optional string `defaultThinkingLevel`) and records the tool declaration an
+OpenAI Responses request kept stable as `responsesToolControls`
+(`messageIndex`, string arrays `declared` and `added`) on assistant replies.
+The local source rejected both as `unknown_content_schema` and the semantic
+reader marked `model_preset` sources incomplete. Both are now accepted,
+shape-checked in the local source, and never exposed. The semantic reader
+also tolerates `sampling_change` (OMP 19.4.4) and the local source
+`service_tier_change`, settings metadata OMP still writes; neither appears in
+the local archive yet. Voice `live-transcript`/`live-call` custom entries and
+the `committed-head` replay entry are `custom` entries, already retained as
+lineage without exposing their data.
+
+A copy of a real OMP 19.7.0 transcript extended with a `model_preset` entry
+and a `responsesToolControls` reply is `unknown_content_schema` under the
+previous build (`6d501a68`) and `complete` under this one; the previous
+semantic reader rejects it and this one indexes it. On one copied inventory
+snapshot of 1,456 OMP sources both builds report identical per-source
+outcomes (1,275 complete, 91 `incomplete_turn`, 51 `missing_session_header`,
+32 `unknown_content_schema`, 6 `incomplete_write`, 1 `oversized_source`). A
+copy of the live semantic memory (20,897 chunks, 1,333 sessions) was appended
+with that transcript by this build (7 chunks) and recalled, and the previous
+build still recalled from the result.
+
+`cargo fmt --check` and both clippy configurations pass with no warnings, and
+`cargo test --profile ci --no-fail-fast` passes all 489 tests across 47
+suites, with the `/tmp`-extracted, signature-checked Arch Expect 5.45.4-5.
+`scripts/test-install.sh` passes under `/bin/sh`. `HF_FUNES_TEST_TOKEN` stays
+empty. No `funes update`, `funes push`, release artifact, Hugging Face upload,
+or memory publication is part of this refresh. AI-assisted by Claude.
