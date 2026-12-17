@@ -1318,3 +1318,34 @@ suites, with the `/tmp`-extracted, signature-checked Arch Expect 5.45.4-5.
 `scripts/test-install.sh` passes under `/bin/sh`. `HF_FUNES_TEST_TOKEN` stays
 empty. No `funes update`, `funes push`, release artifact, Hugging Face upload,
 or memory publication is part of this refresh. AI-assisted by Claude.
+
+### December 17, 2026 OMP 19.7.1 stable consumer refresh
+
+Builds on `update-stable1970` (`1171f25`) and merges upstream
+`huggingface/funes` main (`3d02a04`: the `cuda` backend, which runs the
+embedder and the reranker on an NVIDIA GPU and is part of the default Linux
+build, plus its CI and review commits). `cargo update` moves the lock within
+semver: `cudarc` 0.19.10 and `libloading` 0.9.1 arrive with the backend,
+backon 1.7.1, hmac-sha256 1.1.17 and zune-jpeg 0.5.17.
+
+OMP 19.7.1 persists no new entry or message shapes: its session changes cover
+daemon lease grace across reconnects, cold-store cache invalidation and
+`task` `wake` arguments, none of which the readers depend on. Real 19.7.1
+transcripts carry only shapes the 19.7.0 build already accepts. On one copied
+inventory snapshot of 1,465 OMP sources both builds report identical
+per-source outcomes (1,282 complete, 91 `incomplete_turn`, 53
+`missing_session_header`, 32 `unknown_content_schema`, 6 `incomplete_write`,
+1 `oversized_source`). A copy of the live semantic memory (21,038 chunks,
+1,339 sessions) was appended with two real 19.7.1 transcripts by this build
+(5 chunks) and recalled. On the local RTX 3080 Ti, recall reranked on the
+GPU (about 620 MiB of device memory) in 6.1 s, against 13.5 s for the
+previous build on the CPU, with the same hits. The previous build still
+recalled from the result.
+
+`cargo fmt --check` and both clippy configurations pass with no warnings, and
+`cargo test --profile ci --no-fail-fast` passes all 493 tests across 47
+suites, including the four GPU tests on that card, with the `/tmp`-extracted,
+signature-checked Arch Expect 5.45.4-5. `scripts/test-install.sh` passes
+under `/bin/sh` in a clean environment. `HF_FUNES_TEST_TOKEN` stays empty. No
+`funes update`, `funes push`, release artifact, Hugging Face upload, or memory
+publication is part of this refresh. AI-assisted by Claude.
