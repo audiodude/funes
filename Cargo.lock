@@ -718,18 +718,18 @@ dependencies = [
 
 [[package]]
 name = "bon"
-version = "3.10.3"
+version = "3.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a05442cd7005532d0cfedec676b5b9333d2b4c7c3afabe2b1a9ce2742fbe2ee6"
+checksum = "7ed3b5bb051fa6dea4d3c76a53381fc77e0db320d30da832cdd1d5c1257b2206"
 dependencies = [
  "bon-macros",
 ]
 
 [[package]]
 name = "bon-macros"
-version = "3.10.3"
+version = "3.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93833e97ac7c46ba97045afcf247238c27057538fcf2f06344662ddd5f567be6"
+checksum = "7b8a07831e6b0d9038b116b052b6534bfb96d7a2363c77dcb3a141368bec7b42"
 dependencies = [
  "darling 0.24.1",
  "ident_case",
@@ -2826,9 +2826,9 @@ checksum = "d2c81fb5260e37854d09d5c87183309fd8c555b75289427884b25660bc87a85e"
 
 [[package]]
 name = "generator"
-version = "0.8.15"
+version = "0.8.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa83ebf2cebe8c974e052e120d354ccfd167556e0530602579f1ade5c2fae4b9"
+checksum = "6a21f54afe86e67834c2a19ac93fd4f35d46033b89020bd4ba2daaf5770b041b"
 dependencies = [
  "libc",
  "log",
@@ -6505,9 +6505,9 @@ dependencies = [
 
 [[package]]
 name = "rmcp"
-version = "3.15.0"
+version = "3.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1bc956cc52c2f4e749a22e0f8f88749ced0622a9743ea897dedc1ecf182c5036"
+checksum = "e0bd0df65c02a8f9ea22a93879a9dffb1636f1ec5fb248b932067c1f2d7e7e50"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -6534,9 +6534,9 @@ dependencies = [
 
 [[package]]
 name = "rmcp-macros"
-version = "3.15.0"
+version = "3.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2db4246be2b9c4c8bfd529716053cdd6de80d682c3b0a9bd5624d74022d05d7b"
+checksum = "9a56cadc8545b7f9a7e68a544a35da53bbed24a8c23a36720a3fbbe128292c4f"
 dependencies = [
  "darling 0.24.1",
  "proc-macro2",
