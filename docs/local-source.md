@@ -1349,3 +1349,29 @@ signature-checked Arch Expect 5.45.4-5. `scripts/test-install.sh` passes
 under `/bin/sh` in a clean environment. `HF_FUNES_TEST_TOKEN` stays empty. No
 `funes update`, `funes push`, release artifact, Hugging Face upload, or memory
 publication is part of this refresh. AI-assisted by Claude.
+
+### December 17, 2026 OMP 19.8.1 stable consumer refresh
+
+Builds on `update-stable1971` (`ecbeafe`, the unreleased 19.7.1 refresh with
+the upstream `cuda` backend merge; upstream `huggingface/funes` main has no
+newer commits). `cargo update` moves the lock within semver: bon 3.11.0,
+generator 0.8.16 and rmcp 3.16.0.
+
+OMP 19.8.0 and 19.8.1 persist no new entry or message shapes: their session
+changes cover the omp pass (`stencil`) provider, its service tiers and delta
+tunnel, and a cached model catalog. Audio content blocks already existed in
+19.7.1. On one copied inventory snapshot of 1,472 OMP sources the 19.7.0
+build (`b05427ff`) and this build report identical per-source outcomes (1,284
+complete, 93 `incomplete_turn`, 56 `missing_session_header`, 32
+`unknown_content_schema`, 6 `incomplete_write`, 1 `oversized_source`). A copy
+of the live semantic memory (21,070 chunks, 1,344 sessions) was appended with
+a real 19.8.1 transcript by this build and recalled; the previous build
+recalled the same hits from the result.
+
+`cargo fmt --check` and both clippy configurations pass with no warnings, and
+`cargo test --profile ci --no-fail-fast` passes all 493 tests across 47
+suites with the `/tmp`-extracted, signature-checked Arch Expect 5.45.4-5.
+`scripts/test-install.sh` passes under `/bin/sh` in a clean environment.
+`HF_FUNES_TEST_TOKEN` stays empty. No `funes update`, `funes push`, release
+artifact, Hugging Face upload, or memory publication is part of this refresh.
+AI-assisted by Claude.
