@@ -1375,3 +1375,31 @@ suites with the `/tmp`-extracted, signature-checked Arch Expect 5.45.4-5.
 `HF_FUNES_TEST_TOKEN` stays empty. No `funes update`, `funes push`, release
 artifact, Hugging Face upload, or memory publication is part of this refresh.
 AI-assisted by Claude.
+
+### December 18, 2026 OMP 19.8.2 stable consumer refresh
+
+Builds on `main` (`ca9143d`, the 19.8.1 refresh; upstream `huggingface/funes`
+main `3d02a04` has no newer commits). `cargo update` moves the lock within
+semver: cc 1.15.0.
+
+OMP 19.8.2 adds one persisted shape: a `/btw` request passed to the main agent
+is now a `custom_message` entry with `customType: "btw-inject"` and
+`attribution: "user"`, where it used to be a user message. The OMP reader
+already accepts `custom_message` entries without a coverage issue and indexes
+only user and assistant message text, so these requests are skipped like
+`collab-prompt` and `skill-prompt`. A finished transcript with an appended
+`btw-inject` entry and assistant reply reads as complete under both builds; a
+copy of the live semantic memory (21,109 chunks, 1,349 sessions) indexed it as
+one assistant chunk, and both builds recalled the same top hits. On one copied
+inventory snapshot of 1,478 OMP sources the 19.8.1 build (`e361c0e4`) and this
+build report identical per-source outcomes (1,289 complete, 93
+`incomplete_turn`, 57 `missing_session_header`, 32 `unknown_content_schema`, 6
+`incomplete_write`, 1 `oversized_source`).
+
+`cargo fmt --check` and both clippy configurations pass with no warnings, and
+`cargo test --profile ci --no-fail-fast` passes all 493 tests across 47
+suites with the `/tmp`-extracted, signature-checked Arch Expect 5.45.4-5.
+`scripts/test-install.sh` passes under `/bin/sh` in a clean environment.
+`HF_FUNES_TEST_TOKEN` stays empty. No `funes update`, `funes push`, release
+artifact, Hugging Face upload, or memory publication is part of this refresh.
+AI-assisted by Claude.
