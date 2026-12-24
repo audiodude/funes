@@ -738,7 +738,7 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
         if !truth(&context.session) {
             return Err("missing_session_header");
         }
-        if !allowed_keys(row, "type id parentId timestamp runtime advisor agent cacheRetention compactionThreshold context hiddenSkills isolated mcpServers memory modelRole mountedTools outputSchema outputSchemaMode parentToolCallId perCallModel perCallModelIdentity perCallThinkingLevel readOnly readSummarize resolvedModel restrictToolNames retryFallback skills spawns systemPrompt task taskEffortCeiling tools workPoolYieldItems")
+        if !allowed_keys(row, "type id parentId timestamp runtime advisor agent cacheRetention compactionThreshold context hiddenSkills isolated mcpServers memory modelRole mountedTools outputSchema outputSchemaMode parentEffortCeiling parentToolCallId perCallModel perCallModelIdentity perCallThinkingLevel readOnly readSummarize resolvedModel restrictToolNames retryFallback skills spawns systemPrompt task taskEffortCeiling tools workPoolYieldItems")
             || !row["id"].is_string()
             || row.get("parentId").is_none()
             || !(row["parentId"].is_null() || row["parentId"].is_string())
@@ -759,6 +759,8 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
                     .is_some_and(|names| !names.as_array().is_some_and(|names| names.iter().all(Value::is_string)))
             })
             || row.get("taskEffortCeiling").is_some_and(|ceiling| !ceiling.is_boolean())
+            // OMP 19.8.9 records the parent's effort the child was capped at: revival metadata, never evidence.
+            || row.get("parentEffortCeiling").is_some_and(|effort| !effort.is_string())
             // OMP 19.4.11 records the child's MCP server allowlist (above) and its prompt-cache
             // retention override: revival metadata, never evidence.
             || row
@@ -866,7 +868,7 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
     let allowed = match message["role"].as_str() {
         Some("bashExecution") => "role command output exitCode cancelled truncated timestamp excludeFromContext",
         Some("fileMention") => "role files timestamp",
-        _ => "api attribution collapsedAt collapsedStub completedAt content contextSnapshot credentialId details duration errorId errorInternal errorMessage errorModelScoped errorRequiresCompaction errorStatus inputTransformations isError liveSteered longestSilenceMs model parentIrc provider providerPayload providerRetries prunedAt refusalTimeline requestControls requestId responseId responsesToolControls retryRecovery richText role steering stopDetails stopReason timestamp toolCallId toolName ttft upstreamModel usage useless",
+        _ => "api attribution collapsedAt collapsedStub completedAt content contextSnapshot credentialId details duration errorId errorInternal errorMessage errorModelScoped errorRequiresCompaction errorStatus inputTransformations isError liveSteered longestSilenceMs model noop parentIrc provider providerPayload providerRetries prunedAt refusalTimeline requestControls requestId responseId responsesToolControls retryRecovery richText role steering stopDetails stopReason timestamp toolCallId toolName ttft upstreamModel usage useless",
     };
     if !allowed_keys(message, allowed) {
         return Err(SCHEMA);
@@ -921,6 +923,10 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
         // evidence.
         || message
             .get("collapsedStub")
+            .is_some_and(|v| message["role"] != "toolResult" || !v.is_boolean())
+        // OMP 19.8.9 marks a tool result that did nothing (an idle `wait`): support metadata, never evidence.
+        || message
+            .get("noop")
             .is_some_and(|v| message["role"] != "toolResult" || !v.is_boolean())
         || message.get("refusalTimeline").is_some_and(|timeline| {
             message["role"] != "assistant"

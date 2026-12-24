@@ -731,7 +731,7 @@ fn omp_runtime_identity_and_current_child_initialization_are_tolerated() {
             "retryFallback":"subagent:worker","restrictToolNames":true,"advisor":"on",
             "compactionThreshold":{"thresholdPercent":80,"thresholdTokens":1000},"isolated":false,
             "workPoolYieldItems":[],"readOnly":true,"readSummarize":false,"spawns":"",
-            "parentToolCallId":"PRIVATE_CALL","memory":false,"taskEffortCeiling":true,
+            "parentToolCallId":"PRIVATE_CALL","memory":false,"taskEffortCeiling":true,"parentEffortCeiling":"medium",
             "skills":["PRIVATE_SKILL","hidden"],"hiddenSkills":["hidden"],
             "mcpServers":["PRIVATE_MCP"],"cacheRetention":"long","context":"PRIVATE SHARED CONTEXT"}),
     );
@@ -780,6 +780,9 @@ fn omp_runtime_identity_and_current_child_initialization_are_tolerated() {
     broken[1]["taskEffortCeiling"] = json!("yes");
     assert_eq!(parse(&broken, "omp", 10.0, true)["status"], "unknown_content_schema");
     let mut broken = rows.clone();
+    broken[1]["parentEffortCeiling"] = json!(true);
+    assert_eq!(parse(&broken, "omp", 10.0, true)["status"], "unknown_content_schema");
+    let mut broken = rows.clone();
     broken[1]["cacheRetention"] = json!("forever");
     assert_eq!(parse(&broken, "omp", 10.0, true)["status"], "unknown_content_schema");
     let mut broken = rows.clone();
@@ -814,7 +817,7 @@ fn omp_auxiliary_messages_preserve_lineage_and_boundaries_without_private_payloa
             json!({"type":"message","id":"tool","parentId":"usage","timestamp":2,
                 "message":{"role":"toolResult","timestamp":2000,"content":[{"type":"text","text":"PRIVATE TOOL"}],
                     "details":{},"toolCallId":"call","toolName":"test","isError":false,"prunedAt":2000,
-                    "collapsedAt":2100,"collapsedStub":true}}),
+                    "collapsedAt":2100,"collapsedStub":true,"noop":true}}),
             json!({"type":"message","id":"error","parentId":"tool","timestamp":2.5,
                 "message":{"role":"assistant","timestamp":2500,"completedAt":2600,"content":[],
                     "stopReason":"error","errorStatus":429,
@@ -939,6 +942,7 @@ fn current_claude_and_omp_metadata_preserve_complete_turn_evidence() {
                 (1, "providerRetries", json!([])),
                 (2, "collapsedAt", json!(3000)),
                 (2, "collapsedStub", json!(true)),
+                (2, "noop", json!(true)),
                 (
                     1,
                     "refusalTimeline",
