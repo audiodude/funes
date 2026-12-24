@@ -306,7 +306,9 @@ fn strip_framing(text: String) -> String {
     }
     result.trim_matches(whitespace).to_owned()
 }
-fn text_blocks(content: &Value, allowed: &str, excluded: &str) -> Result<String, &'static str> {
+const TEXT_FIELDS: &str = "type text textSignature citations";
+const OMP_TEXT_FIELDS: &str = "type text textSignature citations restoredMarkup";
+fn text_blocks(content: &Value, allowed: &str, fields: &str, excluded: &str) -> Result<String, &'static str> {
     let text = if let Some(text) = content.as_str() {
         text.to_owned()
     } else if let Some(blocks) = content.as_array() {
@@ -318,7 +320,7 @@ fn text_blocks(content: &Value, allowed: &str, excluded: &str) -> Result<String,
             }
             if one_of(&block["type"], allowed) {
                 let part = block["text"].as_str().ok_or(SCHEMA)?;
-                if !allowed_keys(block, "type text textSignature citations") {
+                if !allowed_keys(block, fields) {
                     return Err(SCHEMA);
                 }
                 if !first {
@@ -446,6 +448,7 @@ fn claude(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
     let text = text_blocks(
         &message["content"],
         "text",
+        TEXT_FIELDS,
         "thinking redacted_thinking tool_use tool_result image document server_tool_use web_search_tool_result",
     )?;
     if kind == "user" {
@@ -639,7 +642,12 @@ fn codex(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
         return Ok(event);
     }
     let blocks = payload["content"].as_array().ok_or(SCHEMA)?;
-    let text = text_blocks(&payload["content"], "input_text output_text", "input_image image")?;
+    let text = text_blocks(
+        &payload["content"],
+        "input_text output_text",
+        TEXT_FIELDS,
+        "input_image image",
+    )?;
     let metadata = &payload["internal_chat_message_metadata_passthrough"];
     if metadata.is_object() {
         if !allowed_keys(metadata, "turn_id create_time content_item_kinds")
@@ -783,15 +791,27 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
         return Ok(event);
     }
     if kind == "sampling_change" {
-        // OMP 19.4.4 session-wide sampling overrides: retain lineage/time, never expose the values.
+        // OMP 19.4.4 session-wide sampling overrides (19.8.14 adds per-model neuron `doses`): retain
+        // lineage/time, never expose the values.
         if !allowed_keys(row, "type id parentId timestamp runtime sampling")
             || !row["id"].is_string()
             || row.get("parentId").is_none()
             || !(row["parentId"].is_null() || row["parentId"].is_string())
             || !row["sampling"].as_object().is_some_and(|sampling| {
-                sampling
-                    .iter()
-                    .all(|(key, value)| matches!(key.as_str(), "temperature" | "topP" | "topK") && value.is_number())
+                sampling.iter().all(|(key, value)| match key.as_str() {
+                    "temperature" | "topP" | "topK" => value.is_number(),
+                    "doses" => {
+                        allowed_keys(value, "modelId neurons")
+                            && value["modelId"].is_string()
+                            && value["neurons"].as_array().is_some_and(|neurons| {
+                                neurons.iter().all(|neuron| {
+                                    allowed_keys(neuron, "layer neuron dose")
+                                        && ["layer", "neuron", "dose"].iter().all(|key| neuron[*key].is_number())
+                                })
+                            })
+                    }
+                    _ => false,
+                })
             })
         {
             return Err(SCHEMA);
@@ -846,7 +866,7 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
     let allowed = match message["role"].as_str() {
         Some("bashExecution") => "role command output exitCode cancelled truncated timestamp excludeFromContext",
         Some("fileMention") => "role files timestamp",
-        _ => "api attribution collapsedAt collapsedStub completedAt content contextSnapshot credentialId details duration errorId errorInternal errorMessage errorModelScoped errorStatus inputTransformations isError liveSteered longestSilenceMs model parentIrc provider providerPayload providerRetries prunedAt refusalTimeline requestControls requestId responseId responsesToolControls retryRecovery richText role steering stopDetails stopReason timestamp toolCallId toolName ttft upstreamModel usage useless",
+        _ => "api attribution collapsedAt collapsedStub completedAt content contextSnapshot credentialId details duration errorId errorInternal errorMessage errorModelScoped errorRequiresCompaction errorStatus inputTransformations isError liveSteered longestSilenceMs model parentIrc provider providerPayload providerRetries prunedAt refusalTimeline requestControls requestId responseId responsesToolControls retryRecovery richText role steering stopDetails stopReason timestamp toolCallId toolName ttft upstreamModel usage useless",
     };
     if !allowed_keys(message, allowed) {
         return Err(SCHEMA);
@@ -860,6 +880,11 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
         // OMP 19.4.4 marks a per-model usage limit on a failed assistant reply: support metadata, never evidence.
         || message
             .get("errorModelScoped")
+            .is_some_and(|v| message["role"] != "assistant" || !v.is_boolean())
+        // OMP 19.8.14 marks a request the provider rejected until history is compacted: support metadata, never
+        // evidence.
+        || message
+            .get("errorRequiresCompaction")
             .is_some_and(|v| message["role"] != "assistant" || !v.is_boolean())
         // OMP 19.4.4 keeps the structured composer prompt beside the user's provider `content`; only
         // `content` is evidence, so the structured copy (atoms, secret references) is never exposed.
@@ -997,7 +1022,24 @@ fn omp(row: &Value, context: &mut Context) -> Result<Event, &'static str> {
     {
         return Err(SCHEMA);
     }
-    let text = text_blocks(&message["content"], "text", omp_excluded(message))?;
+    // OMP 19.8.14 notes where a signed assistant reply's stored text had zero-width spaces taken out, so
+    // replay can restore them: provider bookkeeping, never evidence. The stored text stays the evidence.
+    if message["content"].as_array().is_some_and(|blocks| {
+        blocks
+            .iter()
+            .filter_map(|block| block.get("restoredMarkup"))
+            .any(|markup| {
+                message["role"] != "assistant"
+                    || !allowed_keys(markup, "length offsets")
+                    || markup["length"].as_u64().is_none()
+                    || !markup["offsets"]
+                        .as_array()
+                        .is_some_and(|offsets| offsets.iter().all(Value::is_u64))
+            })
+    }) {
+        return Err(SCHEMA);
+    }
+    let text = text_blocks(&message["content"], "text", OMP_TEXT_FIELDS, omp_excluded(message))?;
     if message["role"] == "user" {
         if message["attribution"] == "user" {
             event.role = Role::User;
@@ -1278,14 +1320,21 @@ fn reread_text(stream: &mut BufReader<File>, reference: &Reference, harness: &st
         "claude" => text_blocks(
             &row["message"]["content"],
             "text",
+            TEXT_FIELDS,
             "thinking redacted_thinking tool_use tool_result image document server_tool_use web_search_tool_result",
         ),
         "codex" => text_blocks(
             &row["payload"]["content"],
             "input_text output_text",
+            TEXT_FIELDS,
             "input_image image",
         ),
-        _ => text_blocks(&row["message"]["content"], "text", omp_excluded(&row["message"])),
+        _ => text_blocks(
+            &row["message"]["content"],
+            "text",
+            OMP_TEXT_FIELDS,
+            omp_excluded(&row["message"]),
+        ),
     }
     .map_err(str::to_owned)?;
     if text.len() != reference.bytes {

@@ -855,6 +855,7 @@ fn current_claude_and_omp_metadata_preserve_complete_turn_evidence() {
             rows[2]["message"]["requestId"] = json!("req_provider_request");
             rows[2]["message"]["errorModelScoped"] = json!(false);
             rows[2]["message"]["errorInternal"] = json!(false);
+            rows[2]["message"]["errorRequiresCompaction"] = json!(false);
             rows[2]["message"]["longestSilenceMs"] = json!(31000);
             rows[2]["message"]["providerRetries"] = json!([
                 {"at":1000,"attempt":1,"maxAttempts":3,"status":529,"reason":"PRIVATE OVERLOAD","delayMs":500},
@@ -886,6 +887,7 @@ fn current_claude_and_omp_metadata_preserve_complete_turn_evidence() {
                 "requestId",
                 "errorModelScoped",
                 "errorInternal",
+                "errorRequiresCompaction",
                 "longestSilenceMs",
                 "providerRetries",
                 "refusalTimeline",
@@ -932,6 +934,7 @@ fn current_claude_and_omp_metadata_preserve_complete_turn_evidence() {
                 (1, "errorModelScoped", json!(true)),
                 (2, "richText", json!(["PRIVATE RICH"])),
                 (1, "errorInternal", json!(true)),
+                (1, "errorRequiresCompaction", json!(true)),
                 (1, "longestSilenceMs", json!(31000)),
                 (1, "providerRetries", json!([])),
                 (2, "collapsedAt", json!(3000)),
@@ -1018,12 +1021,26 @@ fn omp_sampling_changes_preserve_lineage_and_time_without_exposing_values() {
     assert!(!result.to_string().contains("0.123456"));
     assert!(!result.to_string().contains("0.654321"));
 
+    rows[2]["sampling"] =
+        json!({"doses":{"modelId":"PRIVATE_MODEL","neurons":[{"layer":12,"neuron":3456,"dose":-0.5}]}});
+    let result = parse(&rows, "omp", 10.0, true);
+    assert_eq!(result["status"], "complete", "{result}");
+    assert!(!result.to_string().contains("PRIVATE_MODEL"));
+    assert!(!result.to_string().contains("3456"));
+
     rows[2]["sampling"] = json!({});
     assert_eq!(parse(&rows, "omp", 10.0, true)["status"], "complete");
     for (field, value) in [
         ("sampling", Value::Null),
         ("sampling", json!({"seed":1})),
         ("sampling", json!({"temperature":"PRIVATE"})),
+        ("sampling", json!({"doses":null})),
+        ("sampling", json!({"doses":{"modelId":1,"neurons":[]}})),
+        (
+            "sampling",
+            json!({"doses":{"modelId":"m","neurons":[{"layer":1,"neuron":2,"dose":"PRIVATE"}]}}),
+        ),
+        ("sampling", json!({"doses":{"modelId":"m","neurons":[],"extra":1}})),
         ("parentId", json!(1)),
         ("id", Value::Null),
         ("extra", json!(true)),
@@ -1034,6 +1051,35 @@ fn omp_sampling_changes_preserve_lineage_and_time_without_exposing_values() {
         assert_eq!(result["status"], "unknown_content_schema");
         assert_eq!(result["turns"], json!([]));
     }
+}
+
+#[test]
+fn omp_restored_markup_preserves_stored_text_and_rejects_malformed_or_misplaced_values() {
+    let mut rows = conversation("omp");
+    rows[2]["message"]["content"][0]["restoredMarkup"] = json!({"length":6,"offsets":[1,4]});
+    let result = parse(&rows, "omp", 10.0, true);
+    assert_eq!(result["status"], "complete", "{result}");
+    assert_eq!(result["turns"][0]["items"][1]["text"], "Answer");
+    assert!(!result.to_string().contains("restoredMarkup"));
+
+    for value in [
+        Value::Null,
+        json!([1]),
+        json!({"length":6}),
+        json!({"length":"6","offsets":[]}),
+        json!({"length":6,"offsets":["PRIVATE"]}),
+        json!({"length":6,"offsets":[],"text":"PRIVATE"}),
+    ] {
+        let mut malformed = rows.clone();
+        malformed[2]["message"]["content"][0]["restoredMarkup"] = value;
+        assert_eq!(parse(&malformed, "omp", 10.0, true)["status"], "unknown_content_schema");
+    }
+    let mut misplaced = conversation("omp");
+    misplaced[1]["message"]["content"][0]["restoredMarkup"] = json!({"length":8,"offsets":[1]});
+    assert_eq!(parse(&misplaced, "omp", 10.0, true)["status"], "unknown_content_schema");
+    let mut claude = conversation("claude");
+    claude[1]["message"]["content"][0]["restoredMarkup"] = json!({"length":6,"offsets":[1]});
+    assert_eq!(parse(&claude, "claude", 10.0, true)["status"], "unknown_content_schema");
 }
 
 #[test]
