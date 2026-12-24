@@ -1428,3 +1428,35 @@ suites with the `/tmp`-extracted, signature-checked Arch Expect 5.45.4-5.
 `HF_FUNES_TEST_TOKEN` stays empty. No `funes update`, `funes push`, release
 artifact, Hugging Face upload, or memory publication is part of this refresh.
 AI-assisted by Claude.
+
+### December 24, 2026 OMP 19.8.14 stable consumer refresh
+
+Builds on `main` (`528f5af`, the 19.8.9 refresh; upstream `huggingface/funes`
+main `3d02a04` has no newer commits). `cargo update` moves the lock within
+semver for 12 packages, including uuid 1.30.0, thiserror 2.0.24 and zstd
+0.14.6.
+
+OMP 19.8.14 (842 commits since 19.8.9) adds no entry, custom message or content
+block types, but it persists three new fields that the strict source reader
+rejected, discarding the whole transcript: `restoredMarkup` on signed assistant
+text blocks, `errorRequiresCompaction` on assistant replies, and per-model
+neuron `doses` in `sampling_change`. Two fields already written by 19.8.9 were
+rejected the same way: `noop` on tool results and `parentEffortCeiling` in
+subagent session init. The 19.8.9 record above listed the latter as merely not
+indexed; that was wrong for this reader. All five are now accepted in their
+exact shapes, on their own carriers only, and never exposed. `shakeRewriteAt`
+is stamped only on in-memory projections and stays rejected.
+
+On one copied inventory snapshot of 1,508 OMP sources the 19.8.9 build
+(`222729b5`) reads 1,308 as complete and this build 1,312. The four changed
+sources all moved from `unknown_content_schema` to complete; every other
+outcome is identical (93 `incomplete_turn`, 64 `missing_session_header`, 32
+`unknown_content_schema`, 6 `incomplete_write`, 1 `oversized_source`).
+
+`cargo fmt --check` and both clippy configurations pass with no warnings, and
+`cargo test --profile ci --no-fail-fast` passes all 494 tests across 47
+suites with the `/tmp`-extracted, signature-checked Arch Expect 5.45.4-5.
+`scripts/test-install.sh` passes under `/bin/sh` in a clean environment.
+`HF_FUNES_TEST_TOKEN` stays empty. No `funes update`, `funes push`, release
+artifact, Hugging Face upload, or memory publication is part of this refresh.
+AI-assisted by Claude.
